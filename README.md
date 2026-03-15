@@ -1,5 +1,7 @@
 # BlockBuster
 
+![Logo](public/logo.png)
+
 AI-powered blockchain forensics dashboard for suspicious wallet detection, investigation workflow, and alert escalation.
 
 [![Frontend](https://img.shields.io/badge/Frontend-React%20%2B%20Vite-2ea44f?logo=react&logoColor=white)](https://react.dev/)
