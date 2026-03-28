@@ -2,27 +2,52 @@
 
 ![Logo](public/logo.png)
 
-AI-powered blockchain forensics dashboard for suspicious wallet detection, investigation workflow, and alert escalation.
+AI-powered blockchain forensics dashboard that detects suspicious wallets, visualizes risky flows, and escalates alerts with investigation-ready reports.
 
 [![Frontend](https://img.shields.io/badge/Frontend-React%20%2B%20Vite-2ea44f?logo=react&logoColor=white)](https://react.dev/)
 [![Backend](https://img.shields.io/badge/Backend-Flask-1f6feb?logo=flask&logoColor=white)](https://flask.palletsprojects.com/)
 [![Language](https://img.shields.io/badge/Language-TypeScript%20%2B%20Python-7c3aed)](https://www.typescriptlang.org/)
 [![Charts](https://img.shields.io/badge/Charts-Recharts-f59e0b)](https://recharts.org/)
-[![Map](https://img.shields.io/badge/Geo-react--simple--maps-0ea5e9)](https://www.react-simple-maps.io/)
-[![PDF](https://img.shields.io/badge/Reports-jsPDF-ef4444)](https://github.com/parallax/jsPDF)
-[![Email Alerts](https://img.shields.io/badge/Alerts-EmailJS-f97316)](https://www.emailjs.com/)
+[![Geo](https://img.shields.io/badge/Maps-react--simple--maps-0ea5e9)](https://www.react-simple-maps.io/)
+[![Reports](https://img.shields.io/badge/PDF-jsPDF-ef4444)](https://github.com/parallax/jsPDF)
+[![Alerts](https://img.shields.io/badge/Alerts-EmailJS-f97316)](https://www.emailjs.com/)
 [![License](https://img.shields.io/badge/License-MIT-22c55e)](LICENSE)
 
-## What This Project Does
+![Feature Montage](images/features.png)
 
-- Analyzes Ethereum wallet activity and computes risk signals.
-- Visualizes transaction flows, anomalies, suspicious behavior, and hotspot trends.
-- Runs multi-model AI scoring (risk, anomaly, behavior shift, contagion, entity type, alert priority).
-- Generates investigation-ready forensic PDF reports.
-- Sends escalation alerts by email (with PDF attachment) for higher-risk cases.
-- Supports MetaMask login and in-app review workflow (hold/release/freeze decisions).
+## Table of Contents
+
+- Overview
+- Highlights
+- Architecture
+- UI Preview
+- Tech Stack
+- Data and Models
+- Project Structure
+- Quickstart
+- Environment Variables
+- Running the Apps
+- API Map
+- Reporting and Alerting
+- Troubleshooting
+- Security Notes
+- License
+
+## Overview
+
+BlockBuster pairs a React + Vite frontend with a Flask AI backend to score Ethereum wallets, surface anomaly signals, and streamline investigations with reports and alerting.
+
+## Highlights
+
+- Analyzes Ethereum wallet activity and computes multi-model risk signals.
+- Visualizes transaction flows, anomalies, hotspots, and suspicious behaviors.
+- Runs AI scoring for risk, anomaly, behavior shift, contagion, entity type, and alert priority.
+- Generates investigation-ready PDF reports and email escalations with attachments.
+- Supports MetaMask login and in-app review workflow (hold, release, freeze decisions).
 
 ## Architecture
+
+![Architecture Diagram](images/architecture.png)
 
 ```mermaid
 flowchart LR
@@ -35,35 +60,63 @@ flowchart LR
   A --> H[jsPDF Report Export]
 ```
 
+## UI Preview
+
+| Dashboard | Login |
+| --- | --- |
+| ![Dashboard](images/dashboard.png) | ![Login](images/login.png) |
+
+| Transaction Flow | Transaction Details |
+| --- | --- |
+| ![Transaction Flow](images/transaction_flow.png) | ![Transaction Details](images/transaction.png) |
+
+| Suspicious Activity | Alert Monitor |
+| --- | --- |
+| ![Suspicious Activity](images/suspicious.png) | ![Alert Monitor](images/alert_monitor.png) |
+
+| Wallet Analyzer | Profile Risk Scoring |
+| --- | --- |
+| ![Wallet Analyzer](images/wallet_anayser.png) | ![Profile Score](images/profile_score.png) |
+
+| Report Generation | Workflow Overview |
+| --- | --- |
+| ![AI Report](images/ai_report.png) | ![Workflow](images/workflow.png) |
+
 ## Tech Stack
 
 - Frontend: React 18, Vite, TypeScript, Recharts, react-simple-maps, jsPDF, EmailJS
 - Backend: Flask, Flask-CORS, pandas, scikit-learn, joblib, requests
-- Data and Models:
+- Infra helpers: PostCSS, Tailwind, ESLint, ts-node for tooling
+
+## Data and Models
+
 - Transaction dataset: [data/transaction_dataset.csv](data/transaction_dataset.csv)
+- External intel: [data/external](data/external)
 - Trained artifacts: [backend/models](backend/models)
+- Training and orchestration: [backend/multi_model_trainer.py](backend/multi_model_trainer.py)
 
 ## Project Structure
 
 ```text
 BlockBuster/
-  src/                  # React app (pages, routes, API clients, UI)
+  src/                  # React app (routes, pages, API clients, UI components)
   backend/              # Flask API + model training/prediction
   data/                 # Local datasets and external intel files
-  public/               # Static assets
+  images/               # Product and architecture visuals
+  public/               # Static assets (logo, favicons)
 ```
 
-Main app pages are configured in [src/app/routes.ts](src/app/routes.ts).
+Primary routes are configured in [src/app/routes.ts](src/app/routes.ts).
 
-## Prerequisites
+## Quickstart
+
+### Prerequisites
 
 - Node.js 18+ and npm
 - Python 3.10+
 - Git
 
-## Setup
-
-### 1) Clone and install frontend dependencies
+### Clone and install frontend dependencies
 
 ```bash
 git clone <your-repo-url>
@@ -71,7 +124,7 @@ cd BlockBuster
 npm install
 ```
 
-### 2) Configure frontend environment
+### Configure frontend environment
 
 Create root .env from [.env.example](.env.example):
 
@@ -88,24 +141,17 @@ VITE_EMAIL_ALERT_CONTACT_EMAIL=forensics@example.org
 VITE_EMAIL_ALERT_CONTACT_PHONE=+1-000-000-0000
 ```
 
-### 3) Setup backend environment
+### Setup backend environment
 
 ```bash
 cd backend
 python -m venv .venv
 ```
 
-Windows PowerShell:
+Activate the virtual environment:
 
-```powershell
-.\.venv\Scripts\Activate.ps1
-```
-
-macOS/Linux:
-
-```bash
-source .venv/bin/activate
-```
+- Windows PowerShell: `..\.venv\Scripts\Activate.ps1`
+- macOS/Linux: `source .venv/bin/activate`
 
 Install backend dependencies:
 
@@ -113,7 +159,7 @@ Install backend dependencies:
 pip install -r requirements.txt
 ```
 
-Create backend .env file at [backend/.env](backend/.env) with at least:
+Create backend .env at [backend/.env](backend/.env) with at least:
 
 ```env
 PORT=5000
@@ -132,51 +178,31 @@ WALLET_ML_MODEL_PATH=./models/wallet_risk_model.joblib
 WALLET_ML_MODEL_DIR=./models
 ```
 
-### 4) Run backend
+## Environment Variables
+
+- Frontend: `.env` in repo root using `VITE_` keys listed above.
+- Backend: [backend/.env](backend/.env) for ports, API keys, and model paths.
+
+## Running the Apps
+
+### Backend (Flask)
 
 ```bash
 cd backend
 python app.py
 ```
 
-API health check:
+Health check: http://localhost:5000/health
 
-- http://localhost:5000/health
-
-### 5) Run frontend
-
-In a new terminal from repo root:
+### Frontend (Vite)
 
 ```bash
 npm run dev
 ```
 
-Default Vite URL:
+Default URL: http://localhost:5173
 
-- http://localhost:5173
-
-## Available Frontend Scripts
-
-From [package.json](package.json):
-
-- npm run dev
-- npm run build
-
-## Core Routes (Frontend)
-
-Configured in [src/app/routes.ts](src/app/routes.ts):
-
-- /
-- /app
-- /app/flow
-- /app/suspicious
-- /app/wallet
-- /app/review
-- /app/profile
-- /app/alerts
-- /app/settings
-
-## API Endpoints (Backend)
+## API Map
 
 Defined in [backend/app.py](backend/app.py):
 
@@ -194,46 +220,24 @@ Defined in [backend/app.py](backend/app.py):
 - POST /api/ml/predict-all
 - POST /api/ml/predict-batch
 
-## AI/ML Capabilities
-
-The backend supports:
-
-- Wallet risk classification
-- Transaction anomaly detection
-- Counterparty contagion scoring
-- Behavior shift detection
-- Entity type classification
-- Alert prioritization
-
-Model training and prediction orchestration live in [backend/multi_model_trainer.py](backend/multi_model_trainer.py).
-
 ## Reporting and Alerting
 
 - Forensic PDF generation in Wallet Analyzer and Review flows.
 - Email escalation with attachment via EmailJS.
-- Investigation report payload generation in backend response for medium/high-risk wallets.
+- Investigation report payload returned for medium/high-risk wallets.
 
 ## Troubleshooting
 
-- Frontend fails to start with API errors.
-- Ensure VITE_API_BASE_URL is defined in root .env and backend is running.
-- Wallet analysis returns backend configuration errors.
-- Check ETHERSCAN_API_KEY and backend .env values.
-- Predict-all returns warning with empty models.
-- Wallet may not exist in the model dataset; rule-based analysis still works.
-- Missing charts or AI sections.
-- Confirm /api/analytics?include_ai=true is reachable and backend model files exist.
+- Frontend API errors: confirm `VITE_API_BASE_URL` is set and backend is running.
+- Backend config errors: verify `ETHERSCAN_API_KEY`, dataset path, and model directory in backend `.env`.
+- Empty predict-all responses: ensure models exist in [backend/models](backend/models).
+- Missing charts or AI sections: confirm `/api/analytics?include_ai=true` returns data.
 
 ## Security Notes
 
 - Never commit real API keys or email credentials.
-- Keep .env files local and out of source control.
+- Keep `.env` files local and out of source control.
 - Restrict CORS in production to your frontend domain.
-
-## Hackathon Notes
-
-- This repository includes rapid iteration features for demos: live analysis UI, workflow gates, and generated reports.
-- For production hardening, add authentication backend verification, persistent storage, and structured audit logging.
 
 ## License
 
