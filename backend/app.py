@@ -2,18 +2,29 @@
 CryptoFlow Analyzer — Flask API
 """
 
+import json
 import os
 import re
+import threading
+import time
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 import requests
-from flask import Flask, request, jsonify
+from flask import Flask, Response, request, jsonify, stream_with_context
 from flask_cors import CORS
 from dotenv import load_dotenv
 
 from analytics_data import build_analytics_dataset
+from early_warning_engine import analyze_early_warnings
 from fraud_model import ModelNotTrainedError, predict_from_features, predict_from_wallet_address, train_wallet_risk_model
-from multi_model_trainer import MODEL_FILES, predict_all_models_for_wallet, predict_all_models_for_wallets, train_all_models
+from multi_model_trainer import (
+    MODEL_FILES,
+    predict_all_models_for_wallet,
+    predict_all_models_for_wallets,
+    predict_all_models_from_transactions,
+    train_all_models,
+)
 from report_generator import build_investigation_report_payload
 from threat_intel import lookup_addresses
 from wallet_analyzer import analyze_transactions
@@ -36,6 +47,14 @@ app = Flask(__name__)
 #   CORS(app, origins=["https://yourapp.example.com"])
 CORS(app, origins="*")
 
+def _resolve_backend_path(env_name: str, default_rel: str) -> str:
+    raw = (os.environ.get(env_name) or default_rel).strip()
+    p = Path(raw)
+    if not p.is_absolute():
+        p = (Path(BACKEND_DIR) / p).resolve()
+    return str(p)
+
+
 def _require_env(name: str) -> str:
     value = os.environ.get(name)
     if value is None or not str(value).strip():
@@ -54,6 +73,47 @@ ETHERSCAN_CHAIN_ID = (os.environ.get("ETHERSCAN_CHAIN_ID") or "1").strip()
 
 # Basic Ethereum address pattern (0x followed by 40 hex chars)
 _ETH_ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
+
+# Real-time in-memory alert & analysis buffers for live dashboard/SSE streaming
+_LIVE_LOCK = threading.Lock()
+_LIVE_ALERT_BUFFER: deque[dict] = deque(maxlen=100)
+_LIVE_ANALYSIS_LOG: deque[dict] = deque(maxlen=50)
+_LIVE_ALERT_SEQ = 0
+
+
+def _push_live_alert(
+    *,
+    alert_type: str,
+    severity: str,
+    wallet_address: str,
+    description: str,
+    amount: float | None = None,
+    source: str = "realtime_engine",
+) -> dict:
+    global _LIVE_ALERT_SEQ
+    with _LIVE_LOCK:
+        _LIVE_ALERT_SEQ += 1
+        item = {
+            "id": f"rt_{int(time.time())}_{_LIVE_ALERT_SEQ}",
+            "seq": _LIVE_ALERT_SEQ,
+            "type": alert_type,
+            "severity": severity,
+            "walletAddress": wallet_address,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "description": description,
+            "amount": round(float(amount), 4) if amount is not None else None,
+            "currency": "ETH" if amount is not None else None,
+            "read": False,
+            "resolved": False,
+            "source": source,
+        }
+        _LIVE_ALERT_BUFFER.appendleft(item)
+        return item
+
+
+def _record_live_analysis(entry: dict) -> None:
+    with _LIVE_LOCK:
+        _LIVE_ANALYSIS_LOG.appendleft(entry)
 
 
 # ---------------------------------------------------------------------------
@@ -157,6 +217,21 @@ def analytics():
                     "scored_limit": ai_limit,
                     "errors": [{"address": "*", "error": f"AI enrichment unavailable: {error_message}"}],
                 }
+
+        with _LIVE_LOCK:
+            live_alerts = list(_LIVE_ALERT_BUFFER)
+            recent_analyses = list(_LIVE_ANALYSIS_LOG)
+
+        if live_alerts:
+            existing_ids = {str(a.get("id")) for a in payload.get("alerts", [])}
+            merged_alerts = [a for a in live_alerts if str(a.get("id")) not in existing_ids] + list(payload.get("alerts", []))
+            payload["alerts"] = merged_alerts
+
+        payload["liveStats"] = {
+            "last_updated": datetime.now(timezone.utc).isoformat(),
+            "live_alert_count": len(live_alerts),
+            "recent_analyses": recent_analyses[:10],
+        }
         return jsonify(payload), 200
     except FileNotFoundError as exc:
         return jsonify({"error": str(exc)}), 500
@@ -472,15 +547,67 @@ def analyze_wallet():
     if not _ETH_ADDRESS_RE.match(wallet_address):
         return jsonify({"error": "Invalid Ethereum wallet address format"}), 400
 
+    started_at = time.perf_counter()
+
     # Fetch transactions from Blockscout (with Etherscan fallback if configured).
     raw_transactions, provider, fetch_error = _fetch_transactions(wallet_address)
     if fetch_error:
         return jsonify({"error": fetch_error}), 502
 
-    # Run analysis
+    # 1. Run heuristic transaction analysis
     analysis = analyze_transactions(raw_transactions, wallet_address=wallet_address)
+    heuristic_score = int(analysis["risk_score"])
 
-    # Threat-intel verification for analyzed wallet + suspicious counterparties.
+    # 2. Run real-time early warning engine
+    try:
+        raw_ews = analyze_early_warnings(raw_transactions, wallet_address=wallet_address)
+        ews_summary = raw_ews.get("summary") or {}
+        early_warnings = {
+            "wallet_address": raw_ews.get("wallet_address", wallet_address.lower()),
+            "early_warning_score": int(ews_summary.get("risk_score", 0) or 0),
+            "alert_level": str(ews_summary.get("alert_level", "low") or "low"),
+            "warning_count": int(ews_summary.get("warning_count", len(raw_ews.get("warnings", []))) or 0),
+            "warnings": raw_ews.get("warnings", []),
+            "metrics": raw_ews.get("metrics", {}),
+        }
+    except Exception:
+        early_warnings = {
+            "wallet_address": wallet_address.lower(),
+            "early_warning_score": 0,
+            "alert_level": "low",
+            "warning_count": 0,
+            "warnings": [],
+            "metrics": {},
+        }
+    ews_score = int(early_warnings.get("early_warning_score", 0) or 0)
+
+    # 3. Run 6-model ML pipeline (use dataset if present, otherwise live on-chain feature extraction)
+    ml_analysis = None
+    ml_risk_score = 0.0
+    dataset_path = _resolve_backend_path("TRANSACTION_DATASET_PATH", "../data/transaction_dataset.csv")
+    model_dir = _resolve_backend_path("WALLET_ML_MODEL_DIR", "./models")
+    try:
+        ml_analysis = predict_all_models_for_wallet(
+            wallet_address=wallet_address,
+            dataset_path=dataset_path,
+            artifact_dir=model_dir,
+        )
+    except Exception:
+        try:
+            ml_analysis = predict_all_models_from_transactions(
+                wallet_address=wallet_address,
+                raw_transactions=raw_transactions,
+                artifact_dir=model_dir,
+            )
+        except Exception:
+            ml_analysis = None
+
+    if isinstance(ml_analysis, dict):
+        ml_risk_score = float(
+            ml_analysis.get("models", {}).get("wallet_risk_classifier", {}).get("risk_score", 0.0) or 0.0
+        )
+
+    # 4. Threat-intel verification for analyzed wallet + suspicious counterparties.
     related_addresses = {wallet_address.strip().lower()}
     for tx in analysis.get("suspicious_transactions", []):
         frm = str(tx.get("from", "")).strip().lower()
@@ -492,12 +619,23 @@ def analyze_wallet():
 
     intel_map = lookup_addresses(sorted(related_addresses))
     high_conf_hits = [item for item in intel_map.values() if bool(item.get("is_flagged"))]
-    score_boost = sum(int(item.get("score_boost", 0) or 0) for item in high_conf_hits)
-    adjusted_risk = min(100, int(analysis["risk_score"]) + min(30, score_boost))
+    score_boost = min(30, sum(int(item.get("score_boost", 0) or 0) for item in high_conf_hits))
+
+    # Calibrated real-time risk score blending heuristics, early warning signals, ML, and threat intel
+    if ml_analysis is not None:
+        blended_base = (0.50 * heuristic_score) + (0.25 * ews_score) + (0.25 * ml_risk_score)
+        base_risk = max(heuristic_score, round(blended_base))
+    else:
+        base_risk = max(heuristic_score, round(0.70 * heuristic_score + 0.30 * ews_score))
+    adjusted_risk = min(100, int(base_risk) + score_boost)
 
     reasons = list(analysis.get("explainability", {}).get("reasons", []))
     if high_conf_hits:
         reasons.insert(0, f"Threat-intel matched {len(high_conf_hits)} wallet(s) in external/watchlist datasets")
+    for w in early_warnings.get("warnings", [])[:2]:
+        title = str(w.get("title") or "").strip()
+        if title and title not in reasons:
+            reasons.append(f"Early warning: {title}")
 
     explainability = {
         **analysis.get("explainability", {}),
@@ -564,13 +702,58 @@ def analyze_wallet():
             generated_by="BlockBuster",
         )
 
+    latency_ms = round((time.perf_counter() - started_at) * 1000, 1)
+    analyzed_at = datetime.now(timezone.utc).isoformat()
+
+    # Push real-time alerts to live stream buffer for medium/high/critical detections
+    if adjusted_risk >= 40 or early_warnings.get("alert_level") in {"high", "critical"}:
+        severity = (
+            "critical" if adjusted_risk >= 80
+            else "high" if adjusted_risk >= 60
+            else "medium"
+        )
+        alert_type = (
+            "darkweb_wallet" if high_conf_hits
+            else "rapid_transactions" if any(w.get("category") in {"rapid_burst", "tx_spike"} for w in early_warnings.get("warnings", []))
+            else "large_transaction"
+        )
+        _push_live_alert(
+            alert_type=alert_type,
+            severity=severity,
+            wallet_address=wallet_address.lower(),
+            description=explainability["summary"],
+            amount=total_volume if total_volume > 0 else None,
+            source="live_wallet_analyzer",
+        )
+
+    _record_live_analysis({
+        "wallet_address": wallet_address.lower(),
+        "risk_score": adjusted_risk,
+        "total_transactions": analysis["total_transactions"],
+        "suspicious_count": suspicious_tx,
+        "warning_count": int(early_warnings.get("warning_count", 0) or 0),
+        "data_provider": provider,
+        "analyzed_at": analyzed_at,
+        "analysis_latency_ms": latency_ms,
+    })
+
     return jsonify({
         "wallet_address": wallet_address,
         "total_transactions": analysis["total_transactions"],
         "scraped_transaction_count": len(raw_transactions),
         "data_provider": provider,
+        "analyzed_at": analyzed_at,
+        "analysis_latency_ms": latency_ms,
         "suspicious_transactions": analysis["suspicious_transactions"],
         "risk_score": adjusted_risk,
+        "risk_breakdown": {
+            "heuristic_score": heuristic_score,
+            "early_warning_score": ews_score,
+            "ml_risk_score": round(ml_risk_score, 2),
+            "threat_intel_boost": score_boost,
+        },
+        "early_warnings": early_warnings,
+        "ml_analysis": ml_analysis,
         "transaction_flow": analysis["transaction_flow"],
         "explainability": explainability,
         "investigation_report": report_payload,
@@ -582,6 +765,93 @@ def analyze_wallet():
             "results": intel_map,
         },
     }), 200
+
+
+@app.route("/api/early_warnings", methods=["POST"])
+def early_warnings_endpoint():
+    """
+    POST /api/early_warnings
+    Body (JSON): { "wallet_address": "0x...", "config": { ... } }
+    """
+    body = request.get_json(silent=True)
+    if not body:
+        return jsonify({"error": "Request body must be JSON"}), 400
+
+    wallet_address = (body.get("wallet_address") or "").strip()
+    if not wallet_address:
+        return jsonify({"error": "wallet_address is required"}), 400
+    if not _ETH_ADDRESS_RE.match(wallet_address):
+        return jsonify({"error": "Invalid Ethereum wallet address format"}), 400
+
+    raw_transactions, provider, fetch_error = _fetch_transactions(wallet_address)
+    if fetch_error:
+        return jsonify({"error": fetch_error}), 502
+
+    try:
+        result = analyze_early_warnings(
+            raw_transactions,
+            wallet_address=wallet_address,
+            config_overrides=body.get("config") if isinstance(body.get("config"), dict) else None,
+        )
+        result["data_provider"] = provider
+        result["analyzed_at"] = datetime.now(timezone.utc).isoformat()
+        return jsonify(result), 200
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"Early warning analysis failed: {exc}"}), 500
+
+
+@app.route("/api/stream/alerts", methods=["GET"])
+def stream_alerts():
+    """
+    GET /api/stream/alerts
+    Server-Sent Events (SSE) stream of real-time alerts from live wallet analyses and dataset signals.
+    """
+    def _event_stream():
+        last_seq = 0
+        # Send initial snapshot of live alerts or top dataset alerts
+        with _LIVE_LOCK:
+            initial = list(_LIVE_ALERT_BUFFER)[:10]
+            if initial:
+                last_seq = max(int(item.get("seq", 0) or 0) for item in initial)
+
+        if not initial:
+            try:
+                dataset = build_analytics_dataset()
+                initial = list(dataset.get("alerts", []))[:5]
+            except Exception:
+                initial = []
+
+        yield f"event: snapshot\ndata: {json.dumps({'alerts': initial, 'timestamp': datetime.now(timezone.utc).isoformat()})}\n\n"
+
+        # Stream new real-time alerts as they are produced; emit heartbeat every 15s
+        ticks = 0
+        while ticks < 120:
+            time.sleep(2.0)
+            ticks += 1
+            new_items = []
+            with _LIVE_LOCK:
+                for item in _LIVE_ALERT_BUFFER:
+                    seq = int(item.get("seq", 0) or 0)
+                    if seq > last_seq:
+                        new_items.append(item)
+            if new_items:
+                last_seq = max(int(item.get("seq", 0) or 0) for item in new_items)
+                for item in reversed(new_items):
+                    yield f"event: alert\ndata: {json.dumps(item)}\n\n"
+            elif ticks % 7 == 0:
+                yield f"event: heartbeat\ndata: {json.dumps({'timestamp': datetime.now(timezone.utc).isoformat()})}\n\n"
+
+    return Response(
+        stream_with_context(_event_stream()),
+        mimetype="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
 
 
 # ---------------------------------------------------------------------------

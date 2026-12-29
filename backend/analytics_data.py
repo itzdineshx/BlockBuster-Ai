@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -12,6 +13,8 @@ import pandas as pd
 
 _ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
 BACKEND_DIR = Path(__file__).resolve().parent
+_ANALYTICS_CACHE: dict[tuple[str, float, int, float], tuple[float, dict]] = {}
+_ANALYTICS_CACHE_TTL_SECONDS = 30.0
 
 
 def _require_env(name: str) -> str:
@@ -83,6 +86,20 @@ def build_analytics_dataset() -> dict:
         raise FileNotFoundError(
             f"Dataset file not found at '{dataset_path}'. Set TRANSACTION_DATASET_PATH in your environment."
         )
+
+    cache_key = (str(dataset_path.resolve()), dataset_path.stat().st_mtime, sample_size, eth_usd_price)
+    now_mono = time.monotonic()
+    cached = _ANALYTICS_CACHE.get(cache_key)
+    if cached and now_mono - cached[0] <= _ANALYTICS_CACHE_TTL_SECONDS:
+        payload = cached[1]
+        return {
+            "walletNodes": list(payload["walletNodes"]),
+            "transactions": list(payload["transactions"]),
+            "alerts": list(payload["alerts"]),
+            "volumeData": list(payload["volumeData"]),
+            "riskDistData": list(payload["riskDistData"]),
+            "hourlyAlerts": list(payload["hourlyAlerts"]),
+        }
 
     df = pd.read_csv(dataset_path)
     if df.empty:
@@ -300,11 +317,21 @@ def build_analytics_dataset() -> dict:
         clean_wallet = {k: v for k, v in wallet.items() if not k.startswith("_")}
         clean_wallet_nodes.append(clean_wallet)
 
-    return {
+    result = {
         "walletNodes": clean_wallet_nodes,
         "transactions": transactions,
         "alerts": alerts,
         "volumeData": volume_data,
         "riskDistData": risk_dist_data,
         "hourlyAlerts": hourly_alerts,
+    }
+    _ANALYTICS_CACHE.clear()
+    _ANALYTICS_CACHE[cache_key] = (now_mono, result)
+    return {
+        "walletNodes": list(clean_wallet_nodes),
+        "transactions": list(transactions),
+        "alerts": list(alerts),
+        "volumeData": list(volume_data),
+        "riskDistData": list(risk_dist_data),
+        "hourlyAlerts": list(hourly_alerts),
     }

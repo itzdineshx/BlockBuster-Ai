@@ -803,6 +803,8 @@ export function WalletAnalyzerPage() {
   const [detailTab, setDetailTab] = useState<"overview" | "threat">("overview");
   const [expandedIntelAddress, setExpandedIntelAddress] = useState<string | null>(null);
   const [selectedGraphNode, setSelectedGraphNode] = useState<GraphNodeSelection | null>(null);
+  const [liveWatch, setLiveWatch] = useState(false);
+  const [newTxDelta, setNewTxDelta] = useState(0);
   const [graphNodeAiCache, setGraphNodeAiCache] = useState<Record<string, MlAllFeaturesResponse | null>>({});
   const [graphNodeAiLoading, setGraphNodeAiLoading] = useState<Record<string, boolean>>({});
   const [graphNodeAiError, setGraphNodeAiError] = useState<Record<string, string | null>>({});
@@ -1062,34 +1064,59 @@ export function WalletAnalyzerPage() {
     }
   };
 
-  const runAnalysis = async (walletAddress: string) => {
+  const runAnalysis = async (walletAddress: string, options?: { silent?: boolean }) => {
     const targetWallet = walletAddress.trim();
     if (!targetWallet) return;
 
-    if (!walletAddress) return;
-
-    setAnalyzing(true);
-    setErrorMessage(null);
-    setEmailStatus(null);
+    const silent = Boolean(options?.silent);
+    if (!silent) {
+      setAnalyzing(true);
+      setErrorMessage(null);
+      setEmailStatus(null);
+      setNewTxDelta(0);
+    }
 
     try {
       const response = await analyzeWallet(targetWallet);
-      setAnalysis(response);
-      try {
-        const ai = await predictAllAiFeatures(targetWallet);
-        setAiFeatures(ai);
-      } catch {
-        setAiFeatures(null);
+      setAnalysis((prev) => {
+        if (prev && prev.wallet_address.toLowerCase() === response.wallet_address.toLowerCase()) {
+          const delta = Math.max(0, response.total_transactions - prev.total_transactions);
+          setNewTxDelta(delta);
+        }
+        return response;
+      });
+      if (response.ml_analysis) {
+        setAiFeatures(response.ml_analysis);
+      } else {
+        try {
+          const ai = await predictAllAiFeatures(targetWallet);
+          setAiFeatures(ai);
+        } catch {
+          setAiFeatures(null);
+        }
       }
       await sendAuthorityEscalationEmail(response);
     } catch (err) {
-      setAnalysis(null);
-      setAiFeatures(null);
-      setErrorMessage(err instanceof Error ? err.message : "Unexpected error during wallet analysis.");
+      if (!silent) {
+        setAnalysis(null);
+        setAiFeatures(null);
+        setErrorMessage(err instanceof Error ? err.message : "Unexpected error during wallet analysis.");
+      }
     } finally {
-      setAnalyzing(false);
+      if (!silent) {
+        setAnalyzing(false);
+      }
     }
   };
+
+  useEffect(() => {
+    if (!liveWatch || !analysis?.wallet_address) return;
+    const target = analysis.wallet_address;
+    const timer = setInterval(() => {
+      void runAnalysis(target, { silent: true });
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [liveWatch, analysis?.wallet_address]);
 
   const executeAnalysis = async () => {
     await runAnalysis(query.trim());
@@ -2113,6 +2140,25 @@ export function WalletAnalyzerPage() {
             {analyzing ? "ANALYZING..." : "ANALYZE"}
           </button>
           <button
+            onClick={() => setLiveWatch((prev) => !prev)}
+            disabled={!analysis}
+            title="Auto-refresh wallet analysis every 15 seconds"
+            style={{
+              padding: "12px 16px",
+              background: liveWatch ? "rgba(0,229,160,0.14)" : "transparent",
+              border: `1px solid ${liveWatch ? "#00e5a0" : "#1a3050"}`,
+              borderRadius: 8,
+              color: liveWatch ? "#00e5a0" : "#7a9cc0",
+              fontSize: 12,
+              fontWeight: 700,
+              cursor: analysis ? "pointer" : "not-allowed",
+              letterSpacing: "0.05em",
+              fontFamily: "'Space Grotesk', sans-serif",
+            }}
+          >
+            {liveWatch ? "LIVE WATCH: ON" : "LIVE WATCH"}
+          </button>
+          <button
             onClick={() => {
               void connectMetaMaskWallet();
             }}
@@ -2298,6 +2344,51 @@ export function WalletAnalyzerPage() {
                             : `${(walletProfileTrends.recentSuspiciousRatio * 100).toFixed(1)}% suspicious now vs ${(walletProfileTrends.previousSuspiciousRatio * 100).toFixed(1)}%`}
                         </div>
                       </div>
+                    </div>
+                  </div>
+                )}
+
+                {analysis.risk_breakdown && (
+                  <div style={{ marginBottom: 14, background: "#050912", border: "1px solid #0f1e35", borderRadius: 8, padding: "10px 12px" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                      <span style={{ color: "#7a9cc0", fontSize: 10, letterSpacing: "0.05em" }}>REAL-TIME TELEMETRY &amp; RISK BREAKDOWN</span>
+                      <span style={{ color: "#00e5a0", fontSize: 10 }}>
+                        {analysis.data_provider ?? "on-chain"} · {analysis.analysis_latency_ms ?? "—"} ms
+                        {newTxDelta > 0 ? ` · +${newTxDelta} new tx` : ""}
+                      </span>
+                    </div>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, fontSize: 10 }}>
+                      <div style={{ color: "#5b7fa6" }}>Heuristic Score</div>
+                      <div style={{ color: "#e2f0ff", textAlign: "right" }}>{analysis.risk_breakdown.heuristic_score}/100</div>
+                      <div style={{ color: "#5b7fa6" }}>Early Warning Score</div>
+                      <div style={{ color: "#e2f0ff", textAlign: "right" }}>{analysis.risk_breakdown.early_warning_score}/100</div>
+                      <div style={{ color: "#5b7fa6" }}>ML Risk Classifier</div>
+                      <div style={{ color: "#e2f0ff", textAlign: "right" }}>{analysis.risk_breakdown.ml_risk_score}/100</div>
+                      <div style={{ color: "#5b7fa6" }}>Threat Intel Boost</div>
+                      <div style={{ color: analysis.risk_breakdown.threat_intel_boost > 0 ? "#ff9090" : "#84d6a3", textAlign: "right" }}>
+                        +{analysis.risk_breakdown.threat_intel_boost}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {analysis.early_warnings && analysis.early_warnings.warnings.length > 0 && (
+                  <div style={{ marginBottom: 14, background: "#050912", border: "1px solid #f5c51833", borderRadius: 8, padding: "10px 12px" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                      <span style={{ color: "#f5c518", fontSize: 10, letterSpacing: "0.05em" }}>
+                        EARLY WARNING SIGNALS ({analysis.early_warnings.warning_count})
+                      </span>
+                      <span style={{ color: "#f5c518", fontSize: 10, textTransform: "uppercase" }}>
+                        {analysis.early_warnings.alert_level}
+                      </span>
+                    </div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      {analysis.early_warnings.warnings.slice(0, 4).map((w) => (
+                        <div key={w.id} style={{ borderLeft: "2px solid #f5c518", paddingLeft: 8 }}>
+                          <div style={{ color: "#e2f0ff", fontSize: 11, fontWeight: 600 }}>{w.title}</div>
+                          <div style={{ color: "#89afcf", fontSize: 10 }}>{w.description}</div>
+                        </div>
+                      ))}
                     </div>
                   </div>
                 )}

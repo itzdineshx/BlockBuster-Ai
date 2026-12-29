@@ -210,7 +210,7 @@ const CustomTooltip = ({ active, payload, label }: any) => {
 };
 
 export function DashboardPage() {
-  const { data } = useAnalyticsDataWithAi();
+  const { data } = useAnalyticsDataWithAi({ pollMs: 15000 });
   const { walletNodes, transactions, alerts, volumeData, riskDistData } = data;
   const [liveCount, setLiveCount] = useState(0);
   const [ticker, setTicker] = useState<{ hash: string; amount: string; flag: boolean }[]>([]);
@@ -218,19 +218,15 @@ export function DashboardPage() {
   useEffect(() => {
     if (transactions.length > 0) {
       setLiveCount(transactions.length);
+      setTicker(
+        transactions.slice(0, 5).map((tx) => ({
+          hash: tx.hash ? `${tx.hash.slice(0, 10)}...${tx.hash.slice(-4)}` : "0x0000...0000",
+          amount: `${Number(tx.amount || 0).toFixed(2)} ${tx.currency || "ETH"}`,
+          flag: Boolean(tx.suspicious),
+        }))
+      );
     }
   }, [transactions]);
-
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setLiveCount((v) => v + Math.floor(Math.random() * 5 + 1));
-      const isFlag = Math.random() > 0.75;
-      const hash = "0x" + Math.random().toString(16).slice(2, 10) + "..." + Math.random().toString(16).slice(2, 6);
-      const amount = (Math.random() * 200 + 0.1).toFixed(2) + " ETH";
-      setTicker((prev) => [{ hash, amount, flag: isFlag }, ...prev.slice(0, 4)]);
-    }, 2200);
-    return () => clearInterval(interval);
-  }, []);
 
   const criticalAlerts = alerts.filter((a) => a.severity === "critical" && !a.resolved).length;
   const highRiskWallets = walletNodes.filter((w) => w.risk >= 80).length;

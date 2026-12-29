@@ -451,6 +451,177 @@ def _build_model_explainability(models: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _predict_all_from_feature_row(
+    wallet_address: str,
+    row: dict[str, Any],
+    bundles: dict[str, dict[str, Any]],
+    source: str = "dataset",
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "wallet_address": wallet_address,
+        "source": source,
+        "models": {},
+    }
+
+    risk_bundle = bundles["wallet_risk_classifier"]
+    X_risk = _row_to_numeric_features(row, risk_bundle.get("feature_columns", []))
+    risk_model = risk_bundle["model"]
+    risk_pred = int(risk_model.predict(X_risk)[0])
+    risk_prob = float(risk_model.predict_proba(X_risk)[0][1]) if hasattr(risk_model, "predict_proba") else float(risk_pred)
+    out["models"]["wallet_risk_classifier"] = {
+        "prediction": risk_pred,
+        "risk_probability": round(risk_prob, 6),
+        "risk_score": round(risk_prob * 100, 2),
+    }
+
+    anomaly_bundle = bundles["transaction_anomaly_detector"]
+    X_an = _row_to_numeric_features(row, anomaly_bundle.get("feature_columns", []))
+    anomaly_model = anomaly_bundle["model"]
+    anomaly_label = int(anomaly_model.predict(X_an)[0])
+    anomaly_score = float(anomaly_model.decision_function(X_an)[0]) if hasattr(anomaly_model, "decision_function") else float(anomaly_label)
+    out["models"]["transaction_anomaly_detector"] = {
+        "is_anomaly": anomaly_label == -1,
+        "raw_label": anomaly_label,
+        "anomaly_score": round(anomaly_score, 6),
+    }
+
+    contagion_bundle = bundles["counterparty_contagion_regressor"]
+    X_cont = _row_to_numeric_features(row, contagion_bundle.get("feature_columns", []))
+    contagion_model = contagion_bundle["model"]
+    contagion_score = float(contagion_model.predict(X_cont)[0])
+    out["models"]["counterparty_contagion_regressor"] = {
+        "contagion_score": round(max(0.0, min(100.0, contagion_score)), 4),
+    }
+
+    shift_bundle = bundles["behavior_shift_detector"]
+    X_shift = _row_to_numeric_features(row, shift_bundle.get("feature_columns", []))
+    shift_model = shift_bundle["model"]
+    shift_label = int(shift_model.predict(X_shift)[0])
+    shift_score = float(shift_model.decision_function(X_shift)[0]) if hasattr(shift_model, "decision_function") else float(shift_label)
+    out["models"]["behavior_shift_detector"] = {
+        "behavior_shift_detected": shift_label == -1,
+        "raw_label": shift_label,
+        "shift_score": round(shift_score, 6),
+    }
+
+    entity_bundle = bundles["entity_type_classifier"]
+    X_ent = _row_to_numeric_features(row, entity_bundle.get("feature_columns", []))
+    entity_model = entity_bundle["model"]
+    out["models"]["entity_type_classifier"] = {
+        "entity_type": str(entity_model.predict(X_ent)[0]),
+    }
+
+    alert_bundle = bundles["alert_prioritizer"]
+    X_alert = _row_to_numeric_features(row, alert_bundle.get("feature_columns", []))
+    alert_model = alert_bundle["model"]
+    alert_score = float(alert_model.predict(X_alert)[0])
+    out["models"]["alert_prioritizer"] = {
+        "priority_score": round(max(0.0, min(100.0, alert_score)), 4),
+    }
+
+    out["explainability"] = _build_model_explainability(out["models"])
+    return out
+
+
+def extract_features_from_transactions(wallet_address: str, raw_transactions: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compute Ethereum wallet feature vector directly from live on-chain transactions."""
+    wallet = wallet_address.strip().lower()
+    sent_times: list[float] = []
+    recv_times: list[float] = []
+    all_times: list[float] = []
+    sent_vals: list[float] = []
+    recv_vals: list[float] = []
+    contract_vals: list[float] = []
+    unique_sent_to: set[str] = set()
+    unique_recv_from: set[str] = set()
+    created_contracts = 0
+
+    for tx in raw_transactions:
+        frm = str(tx.get("from") or "").strip().lower()
+        to = str(tx.get("to") or "").strip().lower()
+        try:
+            val_eth = float(tx.get("value", 0) or 0) * 1e-18
+        except (TypeError, ValueError):
+            val_eth = 0.0
+        try:
+            ts = float(tx.get("timeStamp", 0) or 0)
+        except (TypeError, ValueError):
+            ts = 0.0
+
+        if ts > 0:
+            all_times.append(ts)
+
+        if frm == wallet:
+            sent_vals.append(val_eth)
+            if ts > 0:
+                sent_times.append(ts)
+            if not to:
+                created_contracts += 1
+                contract_vals.append(val_eth)
+            else:
+                unique_sent_to.add(to)
+        elif to == wallet:
+            recv_vals.append(val_eth)
+            if ts > 0:
+                recv_times.append(ts)
+            if frm:
+                unique_recv_from.add(frm)
+
+    def _avg_diff_mins(times: list[float]) -> float:
+        if len(times) < 2:
+            return 0.0
+        ordered = sorted(times)
+        diffs = [(ordered[i] - ordered[i - 1]) / 60.0 for i in range(1, len(ordered))]
+        return float(sum(diffs) / len(diffs))
+
+    time_diff_mins = ((max(all_times) - min(all_times)) / 60.0) if len(all_times) >= 2 else 0.0
+    total_sent = float(sum(sent_vals))
+    total_recv = float(sum(recv_vals))
+    total_contract = float(sum(contract_vals))
+
+    return {
+        "Avg min between sent tnx": _avg_diff_mins(sent_times),
+        "Avg min between received tnx": _avg_diff_mins(recv_times),
+        "Time Diff between first and last (Mins)": time_diff_mins,
+        "Sent tnx": len(sent_vals),
+        "Received Tnx": len(recv_vals),
+        "Number of Created Contracts": created_contracts,
+        "Unique Received From Addresses": len(unique_recv_from),
+        "Unique Sent To Addresses": len(unique_sent_to),
+        "min value received": min(recv_vals) if recv_vals else 0.0,
+        "max value received": max(recv_vals) if recv_vals else 0.0,
+        "avg val received": (total_recv / len(recv_vals)) if recv_vals else 0.0,
+        "min val sent": min(sent_vals) if sent_vals else 0.0,
+        "max val sent": max(sent_vals) if sent_vals else 0.0,
+        "avg val sent": (total_sent / len(sent_vals)) if sent_vals else 0.0,
+        "min value sent to contract": min(contract_vals) if contract_vals else 0.0,
+        "max val sent to contract": max(contract_vals) if contract_vals else 0.0,
+        "avg value sent to contract": (total_contract / len(contract_vals)) if contract_vals else 0.0,
+        "total transactions (including tnx to create contract": len(sent_vals) + len(recv_vals),
+        "total Ether sent": total_sent,
+        "total ether received": total_recv,
+        "total ether sent contracts": total_contract,
+        "total ether balance": total_recv - total_sent,
+    }
+
+
+def predict_all_models_from_transactions(
+    wallet_address: str,
+    raw_transactions: list[dict[str, Any]],
+    artifact_dir: str | None = None,
+) -> dict[str, Any]:
+    """Run all 6 ML models in real time using features extracted from live transactions."""
+    model_dir = Path(artifact_dir or _require_env("WALLET_ML_MODEL_DIR"))
+    bundles = {key: _load_bundle(model_dir, key) for key in MODEL_FILES.keys()}
+    row = extract_features_from_transactions(wallet_address, raw_transactions)
+    return _predict_all_from_feature_row(
+        wallet_address=wallet_address.strip().lower(),
+        row=row,
+        bundles=bundles,
+        source="live_transactions",
+    )
+
+
 def predict_all_models_for_wallet(
     wallet_address: str,
     dataset_path: str | None = None,
@@ -517,71 +688,7 @@ def predict_all_models_for_wallets(
         wallet_address = str(row_series[address_col]).strip().lower()
         row = row_series.to_dict()
         row.pop(address_col, None)
-
-        out: dict[str, Any] = {
-            "wallet_address": wallet_address,
-            "models": {},
-        }
-
-        risk_bundle = bundles["wallet_risk_classifier"]
-        X_risk = _row_to_numeric_features(row, risk_bundle.get("feature_columns", []))
-        risk_model = risk_bundle["model"]
-        risk_pred = int(risk_model.predict(X_risk)[0])
-        risk_prob = float(risk_model.predict_proba(X_risk)[0][1]) if hasattr(risk_model, "predict_proba") else float(risk_pred)
-        out["models"]["wallet_risk_classifier"] = {
-            "prediction": risk_pred,
-            "risk_probability": round(risk_prob, 6),
-            "risk_score": round(risk_prob * 100, 2),
-        }
-
-        anomaly_bundle = bundles["transaction_anomaly_detector"]
-        X_an = _row_to_numeric_features(row, anomaly_bundle.get("feature_columns", []))
-        anomaly_model = anomaly_bundle["model"]
-        anomaly_label = int(anomaly_model.predict(X_an)[0])
-        anomaly_score = float(anomaly_model.decision_function(X_an)[0]) if hasattr(anomaly_model, "decision_function") else float(anomaly_label)
-        out["models"]["transaction_anomaly_detector"] = {
-            "is_anomaly": anomaly_label == -1,
-            "raw_label": anomaly_label,
-            "anomaly_score": round(anomaly_score, 6),
-        }
-
-        contagion_bundle = bundles["counterparty_contagion_regressor"]
-        X_cont = _row_to_numeric_features(row, contagion_bundle.get("feature_columns", []))
-        contagion_model = contagion_bundle["model"]
-        contagion_score = float(contagion_model.predict(X_cont)[0])
-        out["models"]["counterparty_contagion_regressor"] = {
-            "contagion_score": round(max(0.0, min(100.0, contagion_score)), 4),
-        }
-
-        shift_bundle = bundles["behavior_shift_detector"]
-        X_shift = _row_to_numeric_features(row, shift_bundle.get("feature_columns", []))
-        shift_model = shift_bundle["model"]
-        shift_label = int(shift_model.predict(X_shift)[0])
-        shift_score = float(shift_model.decision_function(X_shift)[0]) if hasattr(shift_model, "decision_function") else float(shift_label)
-        out["models"]["behavior_shift_detector"] = {
-            "behavior_shift_detected": shift_label == -1,
-            "raw_label": shift_label,
-            "shift_score": round(shift_score, 6),
-        }
-
-        entity_bundle = bundles["entity_type_classifier"]
-        X_ent = _row_to_numeric_features(row, entity_bundle.get("feature_columns", []))
-        entity_model = entity_bundle["model"]
-        out["models"]["entity_type_classifier"] = {
-            "entity_type": str(entity_model.predict(X_ent)[0]),
-        }
-
-        alert_bundle = bundles["alert_prioritizer"]
-        X_alert = _row_to_numeric_features(row, alert_bundle.get("feature_columns", []))
-        alert_model = alert_bundle["model"]
-        alert_score = float(alert_model.predict(X_alert)[0])
-        out["models"]["alert_prioritizer"] = {
-            "priority_score": round(max(0.0, min(100.0, alert_score)), 4),
-        }
-
-        out["explainability"] = _build_model_explainability(out["models"])
-
-        outputs.append(out)
+        outputs.append(_predict_all_from_feature_row(wallet_address, row, bundles, source="dataset"))
 
     _RESULT_CACHE[cache_key] = (now, outputs)
     _cleanup_result_cache(now)

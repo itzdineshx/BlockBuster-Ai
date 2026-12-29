@@ -32,6 +32,7 @@ import {
   timeAgo,
 } from "../data/mockData";
 import { useAnalyticsDataWithAi } from "../hooks/useAnalyticsData";
+import { getAlertStreamUrl } from "../api/walletAnalyzerApi";
 
 const TYPE_CONFIG: Record<
   Alert["type"],
@@ -52,7 +53,7 @@ const SEVERITY_ORDER: Record<Alert["severity"], number> = {
 };
 
 export function AlertMonitoringPage() {
-  const { data, error } = useAnalyticsDataWithAi();
+  const { data, error } = useAnalyticsDataWithAi({ pollMs: 15000 });
   const { alerts, hourlyAlerts } = data;
   const [filter, setFilter] = useState<"all" | Alert["severity"]>("all");
   const [typeFilter, setTypeFilter] = useState<"all" | Alert["type"]>("all");
@@ -60,60 +61,65 @@ export function AlertMonitoringPage() {
   const [selected, setSelected] = useState<Alert | null>(null);
   const [localAlerts, setLocalAlerts] = useState<Alert[]>([]);
   const [liveStream, setLiveStream] = useState<Alert[]>([]);
+  const [streamStatus, setStreamStatus] = useState<"connecting" | "live" | "offline">("connecting");
 
   useEffect(() => {
     setLocalAlerts(alerts);
   }, [alerts]);
 
-  // Simulate live alerts
+  // Real-time Server-Sent Events (SSE) stream from Flask backend
   useEffect(() => {
-    const liveAlertTemplates: Omit<Alert, "id" | "timestamp" | "read" | "resolved">[] = [
-      {
-        type: "large_transaction",
-        severity: "high",
-        walletAddress: "0xNEW1...AA",
-        description: "Large ETH transfer of 45.2 ETH ($170K) detected",
-        amount: 45.2,
-        currency: "ETH",
-      },
-      {
-        type: "rapid_transactions",
-        severity: "medium",
-        walletAddress: "0xNEW2...BB",
-        description: "17 rapid transactions in 3 minutes from unknown wallet",
-      },
-      {
-        type: "darkweb_wallet",
-        severity: "critical",
-        walletAddress: "0xNEW3...CC",
-        description: "New interaction with OFAC-sanctioned wallet detected",
-        amount: 12.8,
-        currency: "BTC",
-      },
-      {
-        type: "mixer",
-        severity: "high",
-        walletAddress: "0xNEW4...DD",
-        description: "Funds routed through 5-hop mixer chain detected",
-        amount: 88.5,
-        currency: "ETH",
-      },
-    ];
+    let source: EventSource | null = null;
+    let closed = false;
 
-    let counter = 100;
-    const interval = setInterval(() => {
-      const template = liveAlertTemplates[Math.floor(Math.random() * liveAlertTemplates.length)];
-      const newAlert: Alert = {
-        ...template,
-        id: `live_${counter++}`,
-        timestamp: new Date().toISOString(),
-        read: false,
-        resolved: false,
+    try {
+      source = new EventSource(getAlertStreamUrl());
+      source.onopen = () => {
+        if (!closed) setStreamStatus("live");
       };
-      setLiveStream((prev) => [newAlert, ...prev.slice(0, 3)]);
-    }, 5000);
+      source.addEventListener("snapshot", (event) => {
+        if (closed) return;
+        try {
+          const payload = JSON.parse((event as MessageEvent).data) as { alerts?: Alert[] };
+          if (Array.isArray(payload.alerts)) {
+            setLiveStream(payload.alerts.slice(0, 6));
+          }
+          setStreamStatus("live");
+        } catch {
+          // Ignore malformed snapshot frame
+        }
+      });
+      source.addEventListener("alert", (event) => {
+        if (closed) return;
+        try {
+          const incoming = JSON.parse((event as MessageEvent).data) as Alert;
+          setLiveStream((prev) => {
+            const deduped = prev.filter((item) => item.id !== incoming.id);
+            return [incoming, ...deduped].slice(0, 6);
+          });
+          setLocalAlerts((prev) => {
+            if (prev.some((item) => item.id === incoming.id)) return prev;
+            return [incoming, ...prev];
+          });
+          setStreamStatus("live");
+        } catch {
+          // Ignore malformed alert frame
+        }
+      });
+      source.addEventListener("heartbeat", () => {
+        if (!closed) setStreamStatus("live");
+      });
+      source.onerror = () => {
+        if (!closed) setStreamStatus("offline");
+      };
+    } catch {
+      setStreamStatus("offline");
+    }
 
-    return () => clearInterval(interval);
+    return () => {
+      closed = true;
+      source?.close();
+    };
   }, []);
 
   const markRead = (id: string) => {
@@ -327,8 +333,8 @@ export function AlertMonitoringPage() {
         >
           <div
             style={{
-              background: "#ff2b4a",
-              color: "white",
+              background: streamStatus === "live" ? "#00e5a0" : "#ff2b4a",
+              color: streamStatus === "live" ? "#050912" : "white",
               fontSize: 9,
               fontWeight: 700,
               padding: "2px 7px",
@@ -337,7 +343,7 @@ export function AlertMonitoringPage() {
               flexShrink: 0,
             }}
           >
-            NEW
+            {streamStatus === "live" ? "LIVE SSE" : streamStatus === "connecting" ? "CONNECTING" : "POLLING"}
           </div>
           <Activity size={13} color="#ff2b4a" style={{ flexShrink: 0 }} />
           <div style={{ color: "#ff9090", fontSize: 12, flex: 1 }}>

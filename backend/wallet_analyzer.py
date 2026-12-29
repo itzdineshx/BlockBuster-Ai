@@ -136,15 +136,24 @@ def _detect_suspicious(df: pd.DataFrame) -> list[dict]:
         if row["isError"] == "1" and row["value_eth"] > 0:
             _flag(row, "Failed transaction with non-zero value")
 
-    # 5. Rapid burst: > 5 transactions within any 10-minute window
-    if len(df) >= 5:
-        window = timedelta(minutes=10)
-        times = df["datetime"].tolist()
-        for i in range(len(times)):
-            burst = [j for j in range(len(times)) if abs((times[j] - times[i]).total_seconds()) <= window.total_seconds()]
-            if len(burst) > 5:
-                for j in burst:
-                    _flag(df.iloc[j], "Part of rapid transaction burst (>5 txs in 10 min)")
+        # 5. Self-transfer with non-zero value (wash / obfuscation signal)
+        if row["from"] and row["from"] == row["to"] and row["value_eth"] > 0:
+            _flag(row, "Self-transfer detected (possible wash or nonce manipulation)")
+
+    # 6. Rapid burst: > 5 transactions within any 10-minute window (O(N) sliding window)
+    if len(df) > 5:
+        window_seconds = 600.0
+        timestamps = [ts.timestamp() for ts in df["datetime"]]
+        left = 0
+        burst_indices: set[int] = set()
+        for right in range(len(timestamps)):
+            while timestamps[right] - timestamps[left] > window_seconds:
+                left += 1
+            if right - left + 1 > 5:
+                for idx in range(left, right + 1):
+                    burst_indices.add(idx)
+        for idx in sorted(burst_indices):
+            _flag(df.iloc[idx], "Part of rapid transaction burst (>5 txs in 10 min)")
 
     # 6. Circular flow: funds sent and received between same address pair
     sent = set(zip(df["from"], df["to"]))

@@ -16,11 +16,46 @@ export interface FlowTransaction {
   is_error: boolean;
 }
 
+export interface EarlyWarningItem {
+  id: string;
+  category: string;
+  severity: "low" | "medium" | "high" | "critical";
+  confidence: number;
+  title: string;
+  description: string;
+  indicators: Record<string, unknown>;
+  recommended_action: string;
+  timestamp: string;
+}
+
+export interface EarlyWarningsResponse {
+  wallet_address: string;
+  early_warning_score: number;
+  alert_level: "low" | "medium" | "high" | "critical";
+  warning_count: number;
+  warnings: EarlyWarningItem[];
+  metrics: Record<string, unknown>;
+}
+
+export interface RiskBreakdown {
+  heuristic_score: number;
+  early_warning_score: number;
+  ml_risk_score: number;
+  threat_intel_boost: number;
+}
+
 export interface WalletAnalysisResponse {
   wallet_address: string;
   total_transactions: number;
+  scraped_transaction_count?: number;
+  data_provider?: string;
+  analyzed_at?: string;
+  analysis_latency_ms?: number;
   suspicious_transactions: SuspiciousTransaction[];
   risk_score: number;
+  risk_breakdown?: RiskBreakdown;
+  early_warnings?: EarlyWarningsResponse | null;
+  ml_analysis?: MlAllFeaturesResponse | null;
   transaction_flow: FlowTransaction[];
   explainability?: {
     decision: "flagged" | "monitor" | "low_risk";
@@ -296,4 +331,8 @@ export async function predictAllAiFeaturesBatch(walletAddresses: string[]): Prom
   }
 
   return payload as MlBatchPredictionResponse;
+}
+
+export function getAlertStreamUrl(): string {
+  return `${getApiBaseUrl()}/api/stream/alerts`;
 }
