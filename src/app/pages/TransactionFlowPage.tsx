@@ -29,7 +29,7 @@ const TYPE_ICON: Record<string, string> = {
 };
 
 export function TransactionFlowPage() {
-  const { data } = useAnalyticsDataWithAi();
+  const { data } = useAnalyticsDataWithAi({ pollMs: 15000 });
   const { walletNodes, transactions } = data;
 
   const [viewportWidth, setViewportWidth] = useState<number>(() => {

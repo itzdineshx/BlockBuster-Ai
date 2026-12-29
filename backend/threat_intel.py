@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -281,19 +282,22 @@ def _risk_level(hit_count: int) -> str:
     return "none"
 
 
-def lookup_addresses(addresses: list[str]) -> dict[str, dict[str, Any]]:
+def lookup_addresses(addresses: list[str], external_time_budget_sec: float = 4.0) -> dict[str, dict[str, Any]]:
     """Lookup wallet addresses in threat intelligence sources."""
     external_dir = Path(__file__).resolve().parent.parent / "data" / "external"
     unique = [str(a).strip() for a in addresses if str(a).strip()]
+    deadline = time.monotonic() + external_time_budget_sec
 
     results: dict[str, dict[str, Any]] = {}
-    for raw in unique:
+    for idx, raw in enumerate(unique):
         address = raw.lower() if raw.startswith("0x") else raw
 
         hits: list[dict[str, Any]] = []
         hits.extend(_local_watchlist_hits(address, external_dir))
-        hits.extend(_bitcoin_abuse_hits(address))
-        hits.extend(_chainabuse_hits(address))
+        if idx < 15 and time.monotonic() < deadline:
+            hits.extend(_bitcoin_abuse_hits(address))
+            if time.monotonic() < deadline:
+                hits.extend(_chainabuse_hits(address))
 
         level = _risk_level(len(hits))
         results[address] = {

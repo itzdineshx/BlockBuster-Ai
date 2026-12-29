@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { CheckCircle2, CircleDashed, Clock3, FileUp, Play, Search, ShieldCheck, XCircle } from "lucide-react";
 import jsPDF from "jspdf";
 import { ResponsiveContainer, AreaChart, Area, CartesianGrid, Tooltip, XAxis, YAxis } from "recharts";
-import { analyzeWallet, predictAllAiFeatures, type MlAllFeaturesResponse, type WalletAnalysisResponse } from "../api/walletAnalyzerApi";
+import { analyzeWallet, predictAllAiFeatures, saveReviewDecision, type MlAllFeaturesResponse, type WalletAnalysisResponse } from "../api/walletAnalyzerApi";
 import { getRiskColor, getRiskLabel } from "../data/mockData";
 
 const ETH_RE = /0x[a-fA-F0-9]{40}/g;
@@ -523,6 +523,8 @@ export function ReviewPage() {
 
     const current = JSON.parse(localStorage.getItem(BLACKLIST_KEY) ?? "[]") as string[];
     const normalized = analysis.wallet_address.toLowerCase();
+    const mappedDecision = action === "FREEZE" ? "freeze" : action === "HOLD" ? "hold" : "release";
+    void saveReviewDecision(normalized, mappedDecision, `Risk score ${analysis.risk_score}/100`).catch(() => {});
 
     if (action === "FREEZE") {
       const merged = [...new Set([...current, normalized])];

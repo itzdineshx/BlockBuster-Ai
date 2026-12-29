@@ -336,3 +336,31 @@ export async function predictAllAiFeaturesBatch(walletAddresses: string[]): Prom
 export function getAlertStreamUrl(): string {
   return `${getApiBaseUrl()}/api/stream/alerts`;
 }
+
+export async function addToWatchlist(walletAddress: string, label?: string): Promise<void> {
+  const response = await fetch(`${getApiBaseUrl()}/api/watchlist`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ wallet_address: walletAddress, label }),
+  });
+  const payload = (await response.json().catch(() => null)) as unknown;
+  if (!response.ok) {
+    throw new Error(buildErrorMessage(response.status, payload));
+  }
+}
+
+export async function saveReviewDecision(
+  walletAddress: string,
+  decision: "freeze" | "hold" | "release" | "monitor",
+  notes?: string
+): Promise<void> {
+  const response = await fetch(`${getApiBaseUrl()}/api/review/decision`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ wallet_address: walletAddress, decision, notes }),
+  });
+  const payload = (await response.json().catch(() => null)) as unknown;
+  if (!response.ok) {
+    throw new Error(buildErrorMessage(response.status, payload));
+  }
+}

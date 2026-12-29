@@ -71,14 +71,38 @@ ETHERSCAN_API_KEY = (os.environ.get("ETHERSCAN_API_KEY") or "").strip()
 ETHERSCAN_BASE_URL = (os.environ.get("ETHERSCAN_BASE_URL") or "https://api.etherscan.io/v2/api").strip()
 ETHERSCAN_CHAIN_ID = (os.environ.get("ETHERSCAN_CHAIN_ID") or "1").strip()
 
-# Basic Ethereum address pattern (0x followed by 40 hex chars)
+# Basic Ethereum address and tx hash patterns
 _ETH_ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
+_TX_HASH_RE = re.compile(r"^0x[0-9a-fA-F]{64}$")
 
 # Real-time in-memory alert & analysis buffers for live dashboard/SSE streaming
 _LIVE_LOCK = threading.Lock()
 _LIVE_ALERT_BUFFER: deque[dict] = deque(maxlen=100)
 _LIVE_ANALYSIS_LOG: deque[dict] = deque(maxlen=50)
 _LIVE_ALERT_SEQ = 0
+_STATE_FILE = Path(PROJECT_ROOT) / "data" / "live_state.json"
+
+
+def _load_live_state() -> dict:
+    with _LIVE_LOCK:
+        if not _STATE_FILE.exists():
+            return {"watchlist": {}, "review_decisions": {}}
+        try:
+            data = json.loads(_STATE_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {
+                    "watchlist": data.get("watchlist", {}) if isinstance(data.get("watchlist"), dict) else {},
+                    "review_decisions": data.get("review_decisions", {}) if isinstance(data.get("review_decisions"), dict) else {},
+                }
+        except Exception:
+            pass
+        return {"watchlist": {}, "review_decisions": {}}
+
+
+def _save_live_state(state: dict) -> None:
+    with _LIVE_LOCK:
+        _STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _STATE_FILE.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
 
 def _push_live_alert(
@@ -607,17 +631,20 @@ def analyze_wallet():
             ml_analysis.get("models", {}).get("wallet_risk_classifier", {}).get("risk_score", 0.0) or 0.0
         )
 
-    # 4. Threat-intel verification for analyzed wallet + suspicious counterparties.
-    related_addresses = {wallet_address.strip().lower()}
+    # 4. Threat-intel verification for analyzed wallet + top suspicious counterparties.
+    related_addresses = [wallet_address.strip().lower()]
+    seen_related = set(related_addresses)
     for tx in analysis.get("suspicious_transactions", []):
-        frm = str(tx.get("from", "")).strip().lower()
-        to = str(tx.get("to", "")).strip().lower()
-        if frm:
-            related_addresses.add(frm)
-        if to:
-            related_addresses.add(to)
+        for addr in (str(tx.get("from", "")).strip().lower(), str(tx.get("to", "")).strip().lower()):
+            if addr and addr not in seen_related:
+                seen_related.add(addr)
+                related_addresses.append(addr)
+            if len(related_addresses) >= 25:
+                break
+        if len(related_addresses) >= 25:
+            break
 
-    intel_map = lookup_addresses(sorted(related_addresses))
+    intel_map = lookup_addresses(related_addresses)
     high_conf_hits = [item for item in intel_map.values() if bool(item.get("is_flagged"))]
     score_boost = min(30, sum(int(item.get("score_boost", 0) or 0) for item in high_conf_hits))
 
@@ -854,6 +881,187 @@ def stream_alerts():
     )
 
 
+@app.route("/api/live/recent", methods=["GET"])
+def live_recent():
+    """GET /api/live/recent — Recent real-time wallet analyses and live stats."""
+    state = _load_live_state()
+    with _LIVE_LOCK:
+        recent = list(_LIVE_ANALYSIS_LOG)
+        alert_count = len(_LIVE_ALERT_BUFFER)
+    return jsonify({
+        "recent_analyses": recent,
+        "live_alert_count": alert_count,
+        "watchlist_count": len(state["watchlist"]),
+        "review_decision_count": len(state["review_decisions"]),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }), 200
+
+
+@app.route("/api/watchlist", methods=["GET", "POST"])
+def watchlist_collection():
+    """GET/POST /api/watchlist — Manage real-time monitored wallet watchlist."""
+    state = _load_live_state()
+    if request.method == "GET":
+        items = sorted(state["watchlist"].values(), key=lambda x: str(x.get("added_at", "")), reverse=True)
+        return jsonify({"count": len(items), "items": items}), 200
+
+    body = request.get_json(silent=True) or {}
+    wallet_address = str(body.get("wallet_address") or "").strip()
+    if not _ETH_ADDRESS_RE.match(wallet_address):
+        return jsonify({"error": "Invalid Ethereum wallet address format"}), 400
+
+    key = wallet_address.lower()
+    entry = {
+        "wallet_address": key,
+        "label": str(body.get("label") or "Monitored Wallet").strip()[:80],
+        "added_at": state["watchlist"].get(key, {}).get("added_at") or datetime.now(timezone.utc).isoformat(),
+        "last_scanned_at": state["watchlist"].get(key, {}).get("last_scanned_at"),
+        "last_risk_score": state["watchlist"].get(key, {}).get("last_risk_score"),
+        "last_tx_count": state["watchlist"].get(key, {}).get("last_tx_count"),
+    }
+    state["watchlist"][key] = entry
+    _save_live_state(state)
+    return jsonify({"message": "Wallet added to live watchlist", "item": entry}), 201
+
+
+@app.route("/api/watchlist/<address>", methods=["DELETE"])
+def watchlist_delete(address: str):
+    """DELETE /api/watchlist/<address> — Remove a wallet from the live watchlist."""
+    key = address.strip().lower()
+    state = _load_live_state()
+    removed = state["watchlist"].pop(key, None)
+    if not removed:
+        return jsonify({"error": "Wallet not found in watchlist"}), 404
+    _save_live_state(state)
+    return jsonify({"message": "Wallet removed from watchlist", "wallet_address": key}), 200
+
+
+@app.route("/api/watchlist/scan", methods=["POST"])
+def watchlist_scan():
+    """POST /api/watchlist/scan — Run live on-chain scan across all watched wallets."""
+    state = _load_live_state()
+    items = list(state["watchlist"].values())
+    results = []
+    errors = []
+
+    for item in items:
+        addr = str(item.get("wallet_address") or "").strip()
+        if not _ETH_ADDRESS_RE.match(addr):
+            continue
+        raw_txs, provider, fetch_err = _fetch_transactions(addr)
+        if fetch_err:
+            errors.append({"wallet_address": addr, "error": fetch_err})
+            continue
+        analysis = analyze_transactions(raw_txs, wallet_address=addr)
+        ews_raw = analyze_early_warnings(raw_txs, wallet_address=addr)
+        ews_score = int((ews_raw.get("summary") or {}).get("risk_score", 0) or 0)
+        new_score = min(100, max(int(analysis["risk_score"]), round(0.70 * int(analysis["risk_score"]) + 0.30 * ews_score)))
+        prev_tx = int(item.get("last_tx_count") or 0)
+        tx_delta = max(0, int(analysis["total_transactions"]) - prev_tx) if item.get("last_tx_count") is not None else 0
+
+        item["last_scanned_at"] = datetime.now(timezone.utc).isoformat()
+        item["last_risk_score"] = new_score
+        item["last_tx_count"] = int(analysis["total_transactions"])
+        state["watchlist"][addr] = item
+
+        if new_score >= 60 or tx_delta > 0:
+            _push_live_alert(
+                alert_type="rapid_transactions" if tx_delta > 0 else "large_transaction",
+                severity="critical" if new_score >= 80 else "high" if new_score >= 60 else "medium",
+                wallet_address=addr,
+                description=f"Watchlist scan: risk {new_score}/100 ({tx_delta} new txs via {provider})",
+                source="watchlist_monitor",
+            )
+        results.append({
+            "wallet_address": addr,
+            "risk_score": new_score,
+            "total_transactions": analysis["total_transactions"],
+            "new_transactions": tx_delta,
+            "provider": provider,
+        })
+
+    _save_live_state(state)
+    return jsonify({"scanned": len(results), "results": results, "errors": errors}), 200
+
+
+@app.route("/api/review/decisions", methods=["GET"])
+def list_review_decisions():
+    """GET /api/review/decisions — List persisted compliance review decisions."""
+    state = _load_live_state()
+    items = sorted(state["review_decisions"].values(), key=lambda x: str(x.get("updated_at", "")), reverse=True)
+    return jsonify({"count": len(items), "items": items}), 200
+
+
+@app.route("/api/review/decision", methods=["POST"])
+def save_review_decision():
+    """POST /api/review/decision — Persist a compliance review decision (freeze/hold/release)."""
+    body = request.get_json(silent=True) or {}
+    wallet_address = str(body.get("wallet_address") or "").strip()
+    decision = str(body.get("decision") or "").strip().lower()
+    notes = str(body.get("notes") or "").strip()[:500]
+
+    if not _ETH_ADDRESS_RE.match(wallet_address):
+        return jsonify({"error": "Invalid Ethereum wallet address format"}), 400
+    if decision not in {"freeze", "hold", "release", "monitor"}:
+        return jsonify({"error": "decision must be one of: freeze, hold, release, monitor"}), 400
+
+    key = wallet_address.lower()
+    state = _load_live_state()
+    record = {
+        "wallet_address": key,
+        "decision": decision,
+        "notes": notes,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    state["review_decisions"][key] = record
+    _save_live_state(state)
+
+    if decision in {"freeze", "hold"}:
+        _push_live_alert(
+            alert_type="darkweb_wallet" if decision == "freeze" else "large_transaction",
+            severity="critical" if decision == "freeze" else "high",
+            wallet_address=key,
+            description=f"Compliance action '{decision.upper()}' applied to {key}" + (f": {notes}" if notes else ""),
+            source="review_workflow",
+        )
+
+    return jsonify({"message": "Review decision saved", "item": record}), 200
+
+
+@app.route("/api/tx/<tx_hash>", methods=["GET"])
+def inspect_transaction(tx_hash: str):
+    """GET /api/tx/<tx_hash> — Real-time single transaction lookup via Blockscout."""
+    cleaned = tx_hash.strip()
+    if not _TX_HASH_RE.match(cleaned):
+        return jsonify({"error": "Invalid Ethereum transaction hash format"}), 400
+
+    endpoint = f"{BLOCKSCOUT_BASE_URL}/transactions/{cleaned}"
+    try:
+        resp = requests.get(endpoint, timeout=12)
+        if resp.status_code == 404:
+            return jsonify({"error": "Transaction not found on Blockscout"}), 404
+        resp.raise_for_status()
+        item = resp.json()
+        normalized = _normalize_blockscout_tx(item)
+        val_eth = float(normalized.get("value") or 0) * 1e-18
+        return jsonify({
+            "hash": normalized["hash"],
+            "from": normalized["from"],
+            "to": normalized["to"],
+            "value_eth": round(val_eth, 8),
+            "timestamp": item.get("timestamp"),
+            "status": item.get("status"),
+            "block_number": item.get("block_number") or item.get("block"),
+            "gas_used": normalized["gas"],
+            "gas_price": normalized["gasPrice"],
+            "fee": item.get("fee"),
+            "method": item.get("method"),
+            "provider": "blockscout",
+        }), 200
+    except requests.exceptions.RequestException as exc:
+        return jsonify({"error": f"Transaction lookup failed: {exc}"}), 502
+
+
 # ---------------------------------------------------------------------------
 # Transaction scraping helpers
 # ---------------------------------------------------------------------------
@@ -904,20 +1112,25 @@ def _normalize_blockscout_tx(item: dict) -> dict:
     }
 
 
-def _fetch_transactions_blockscout(address: str) -> tuple[list[dict], str | None]:
+def _fetch_transactions_blockscout(address: str, max_tx: int | None = None, time_budget_sec: float = 10.0) -> tuple[list[dict], str | None]:
     endpoint = f"{BLOCKSCOUT_BASE_URL}/addresses/{address}/transactions"
+    realtime_cap = max(50, min(BLOCKSCOUT_MAX_TX, int((os.environ.get("REALTIME_MAX_TX") or "300").strip())))
+    target_max = min(BLOCKSCOUT_MAX_TX, max_tx) if max_tx is not None else realtime_cap
     out: list[dict] = []
     next_params: dict | None = None
+    deadline = time.monotonic() + time_budget_sec
 
     try:
-        while len(out) < BLOCKSCOUT_MAX_TX:
+        while len(out) < target_max:
+            if out and time.monotonic() >= deadline:
+                break
             params: dict[str, object] = {"items_count": BLOCKSCOUT_PAGE_SIZE}
             if next_params:
                 for key, value in next_params.items():
                     if isinstance(value, (str, int, float, bool)):
                         params[key] = value
 
-            resp = requests.get(endpoint, params=params, timeout=15)
+            resp = requests.get(endpoint, params=params, timeout=8)
             resp.raise_for_status()
             payload = resp.json()
 
@@ -929,7 +1142,7 @@ def _fetch_transactions_blockscout(address: str) -> tuple[list[dict], str | None
                 if not isinstance(item, dict):
                     continue
                 out.append(_normalize_blockscout_tx(item))
-                if len(out) >= BLOCKSCOUT_MAX_TX:
+                if len(out) >= target_max:
                     break
 
             np = payload.get("next_page_params") if isinstance(payload, dict) else None
@@ -938,13 +1151,17 @@ def _fetch_transactions_blockscout(address: str) -> tuple[list[dict], str | None
             next_params = np
 
     except requests.exceptions.Timeout:
-        return [], "Blockscout API request timed out"
+        if not out:
+            return [], "Blockscout API request timed out"
     except requests.exceptions.RequestException as exc:
-        return [], f"Blockscout API request failed: {exc}"
+        if not out:
+            return [], f"Blockscout API request failed: {exc}"
     except ValueError:
-        return [], "Blockscout returned a non-JSON response"
+        if not out:
+            return [], "Blockscout returned a non-JSON response"
     except Exception as exc:
-        return [], f"Blockscout parsing failed: {exc}"
+        if not out:
+            return [], f"Blockscout parsing failed: {exc}"
 
     # Deduplicate by hash while preserving order.
     deduped = []

@@ -682,13 +682,98 @@ def predict_all_models_for_wallets(
         return []
 
     bundles = {key: _load_bundle(model_dir, key) for key in MODEL_FILES.keys()}
+    matches = matches.reset_index(drop=True)
+    addresses = matches[address_col].astype(str).str.lower().str.strip().tolist()
+
+    def _batch_matrix(feature_columns: list[str]) -> pd.DataFrame:
+        frame = pd.DataFrame(index=matches.index)
+        sent_col = pd.to_numeric(matches.get("Sent tnx"), errors="coerce") if "Sent tnx" in matches else pd.Series(0.0, index=matches.index)
+        recv_col = pd.to_numeric(matches.get("Received Tnx"), errors="coerce") if "Received Tnx" in matches else pd.Series(0.0, index=matches.index)
+        tot_col = pd.to_numeric(matches.get("total transactions (including tnx to create contract"), errors="coerce") if "total transactions (including tnx to create contract" in matches else pd.Series(0.0, index=matches.index)
+
+        for col in feature_columns:
+            if col in matches.columns:
+                frame[col] = pd.to_numeric(matches[col], errors="coerce")
+            elif col == "sent_recv_ratio":
+                frame[col] = sent_col.fillna(0.0) / (recv_col.fillna(0.0) + 1.0)
+            elif col == "activity_delta":
+                frame[col] = (sent_col.fillna(0.0) - recv_col.fillna(0.0)).abs()
+            elif col == "total_tnx":
+                frame[col] = tot_col.fillna(0.0)
+            elif col == "rolling_jump":
+                frame[col] = 0.0
+            else:
+                frame[col] = None
+        return frame[feature_columns]
+
+    risk_bundle = bundles["wallet_risk_classifier"]
+    X_risk = _batch_matrix(risk_bundle.get("feature_columns", []))
+    risk_model = risk_bundle["model"]
+    risk_preds = risk_model.predict(X_risk)
+    risk_probs = risk_model.predict_proba(X_risk)[:, 1] if hasattr(risk_model, "predict_proba") else risk_preds
+
+    an_bundle = bundles["transaction_anomaly_detector"]
+    X_an = _batch_matrix(an_bundle.get("feature_columns", []))
+    an_model = an_bundle["model"]
+    an_labels = an_model.predict(X_an)
+    an_scores = an_model.decision_function(X_an) if hasattr(an_model, "decision_function") else an_labels
+
+    cont_bundle = bundles["counterparty_contagion_regressor"]
+    X_cont = _batch_matrix(cont_bundle.get("feature_columns", []))
+    cont_scores = cont_bundle["model"].predict(X_cont)
+
+    shift_bundle = bundles["behavior_shift_detector"]
+    X_shift = _batch_matrix(shift_bundle.get("feature_columns", []))
+    shift_model = shift_bundle["model"]
+    shift_labels = shift_model.predict(X_shift)
+    shift_scores = shift_model.decision_function(X_shift) if hasattr(shift_model, "decision_function") else shift_labels
+
+    ent_bundle = bundles["entity_type_classifier"]
+    X_ent = _batch_matrix(ent_bundle.get("feature_columns", []))
+    ent_preds = ent_bundle["model"].predict(X_ent)
+
+    alert_bundle = bundles["alert_prioritizer"]
+    X_alert = _batch_matrix(alert_bundle.get("feature_columns", []))
+    alert_scores = alert_bundle["model"].predict(X_alert)
 
     outputs: list[dict[str, Any]] = []
-    for _, row_series in matches.iterrows():
-        wallet_address = str(row_series[address_col]).strip().lower()
-        row = row_series.to_dict()
-        row.pop(address_col, None)
-        outputs.append(_predict_all_from_feature_row(wallet_address, row, bundles, source="dataset"))
+    for idx, wallet_address in enumerate(addresses):
+        risk_pred = int(risk_preds[idx])
+        risk_prob = float(risk_probs[idx])
+        an_label = int(an_labels[idx])
+        shift_label = int(shift_labels[idx])
+        models_payload = {
+            "wallet_risk_classifier": {
+                "prediction": risk_pred,
+                "risk_probability": round(risk_prob, 6),
+                "risk_score": round(risk_prob * 100, 2),
+            },
+            "transaction_anomaly_detector": {
+                "is_anomaly": an_label == -1,
+                "raw_label": an_label,
+                "anomaly_score": round(float(an_scores[idx]), 6),
+            },
+            "counterparty_contagion_regressor": {
+                "contagion_score": round(max(0.0, min(100.0, float(cont_scores[idx]))), 4),
+            },
+            "behavior_shift_detector": {
+                "behavior_shift_detected": shift_label == -1,
+                "raw_label": shift_label,
+                "shift_score": round(float(shift_scores[idx]), 6),
+            },
+            "entity_type_classifier": {
+                "entity_type": str(ent_preds[idx]),
+            },
+            "alert_prioritizer": {
+                "priority_score": round(max(0.0, min(100.0, float(alert_scores[idx]))), 4),
+            },
+        }
+        outputs.append({
+            "wallet_address": wallet_address,
+            "source": "dataset",
+            "models": models_payload,
+            "explainability": _build_model_explainability(models_payload),
+        })
 
     _RESULT_CACHE[cache_key] = (now, outputs)
     _cleanup_result_cache(now)

@@ -993,6 +993,52 @@ export function DashboardPage() {
         </div>
       </div>
 
+      {/* Live Real-Time Wallet Scans */}
+      {data.liveStats && (
+        <div style={{ ...S.card, marginTop: 20 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <Activity size={15} color="#00e5a0" />
+              <span style={{ color: "#e2f0ff", fontSize: 14, fontWeight: 700 }}>LIVE REAL-TIME WALLET SCANS</span>
+            </div>
+            <span style={{ color: "#5b7fa6", fontSize: 11 }}>
+              Live alerts: {data.liveStats.live_alert_count} · Updated {timeAgo(data.liveStats.last_updated)}
+            </span>
+          </div>
+          {data.liveStats.recent_analyses.length === 0 ? (
+            <div style={{ color: "#5b7fa6", fontSize: 12 }}>
+              No live wallet scans recorded in this session yet. Analyze any wallet in Wallet Analyzer to see real-time telemetry here.
+            </div>
+          ) : (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 12 }}>
+              {data.liveStats.recent_analyses.slice(0, 6).map((scan) => (
+                <div
+                  key={`${scan.wallet_address}-${scan.analyzed_at}`}
+                  style={{
+                    background: "#050912",
+                    border: "1px solid #0f1e35",
+                    borderRadius: 8,
+                    padding: "10px 12px",
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+                    <span style={{ color: "#e2f0ff", fontSize: 11, fontFamily: "'JetBrains Mono', monospace" }}>
+                      {formatAddress(scan.wallet_address)}
+                    </span>
+                    <span style={{ color: getRiskColor(scan.risk_score), fontSize: 11, fontWeight: 700 }}>
+                      {scan.risk_score}/100
+                    </span>
+                  </div>
+                  <div style={{ color: "#7a9cc0", fontSize: 10 }}>
+                    {scan.total_transactions} tx · {scan.suspicious_count} suspicious · {scan.warning_count} warnings · {scan.analysis_latency_ms} ms ({scan.data_provider})
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       <style>{`
         @keyframes pulse {
           0%, 100% { opacity: 1; box-shadow: 0 0 0 0 currentColor; }

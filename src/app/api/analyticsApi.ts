@@ -14,6 +14,20 @@ export interface AnalyticsPayload {
     scored_wallets: number;
     errors: Array<{ address: string; error: string }>;
   };
+  liveStats?: {
+    last_updated: string;
+    live_alert_count: number;
+    recent_analyses: Array<{
+      wallet_address: string;
+      risk_score: number;
+      total_transactions: number;
+      suspicious_count: number;
+      warning_count: number;
+      data_provider: string;
+      analyzed_at: string;
+      analysis_latency_ms: number;
+    }>;
+  };
 }
 
 function getApiBaseUrl(): string {

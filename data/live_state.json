@@ -1,0 +1,13 @@
+{
+  "watchlist": {
+    "0xd8da6bf26964af9d7eed9e03e53415d37aa96045": {
+      "wallet_address": "0xd8da6bf26964af9d7eed9e03e53415d37aa96045",
+      "label": "Risk 100/100",
+      "added_at": "2026-12-29T03:34:17.269322+00:00",
+      "last_scanned_at": null,
+      "last_risk_score": null,
+      "last_tx_count": null
+    }
+  },
+  "review_decisions": {}
+}

@@ -18,7 +18,7 @@ import {
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, BarChart, Bar, CartesianGrid, LineChart, Line, Legend } from "recharts";
 import jsPDF from "jspdf";
 import emailjs from "@emailjs/browser";
-import { analyzeWallet, predictAllAiFeatures, type WalletAnalysisResponse, type FlowTransaction, type MlAllFeaturesResponse } from "../api/walletAnalyzerApi";
+import { addToWatchlist, analyzeWallet, predictAllAiFeatures, type WalletAnalysisResponse, type FlowTransaction, type MlAllFeaturesResponse } from "../api/walletAnalyzerApi";
 import { getRiskColor, getRiskLabel, formatAddress, timeAgo } from "../data/mockData";
 import { getSession, setWalletSession } from "../utils/walletSession";
 
@@ -805,6 +805,7 @@ export function WalletAnalyzerPage() {
   const [selectedGraphNode, setSelectedGraphNode] = useState<GraphNodeSelection | null>(null);
   const [liveWatch, setLiveWatch] = useState(false);
   const [newTxDelta, setNewTxDelta] = useState(0);
+  const [watchlisted, setWatchlisted] = useState(false);
   const [graphNodeAiCache, setGraphNodeAiCache] = useState<Record<string, MlAllFeaturesResponse | null>>({});
   const [graphNodeAiLoading, setGraphNodeAiLoading] = useState<Record<string, boolean>>({});
   const [graphNodeAiError, setGraphNodeAiError] = useState<Record<string, string | null>>({});
@@ -2157,6 +2158,30 @@ export function WalletAnalyzerPage() {
             }}
           >
             {liveWatch ? "LIVE WATCH: ON" : "LIVE WATCH"}
+          </button>
+          <button
+            onClick={() => {
+              if (!analysis) return;
+              void addToWatchlist(analysis.wallet_address, `Risk ${analysis.risk_score}/100`).then(() => {
+                setWatchlisted(true);
+              }).catch(() => {});
+            }}
+            disabled={!analysis}
+            title="Save wallet to backend live watchlist"
+            style={{
+              padding: "12px 14px",
+              background: watchlisted ? "rgba(0,170,255,0.14)" : "transparent",
+              border: `1px solid ${watchlisted ? "#00aaff" : "#1a3050"}`,
+              borderRadius: 8,
+              color: watchlisted ? "#00aaff" : "#7a9cc0",
+              fontSize: 12,
+              fontWeight: 700,
+              cursor: analysis ? "pointer" : "not-allowed",
+              letterSpacing: "0.05em",
+              fontFamily: "'Space Grotesk', sans-serif",
+            }}
+          >
+            {watchlisted ? "WATCHLISTED" : "+ WATCHLIST"}
           </button>
           <button
             onClick={() => {
