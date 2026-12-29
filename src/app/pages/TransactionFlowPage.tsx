@@ -9,7 +9,9 @@ import {
   Plus,
   Minus,
   RotateCcw,
+  GitBranch,
 } from "lucide-react";
+import { analyzeWallet } from "../api/walletAnalyzerApi";
 import {
   WalletNode,
   Transaction,
@@ -30,7 +32,28 @@ const TYPE_ICON: Record<string, string> = {
 
 export function TransactionFlowPage() {
   const { data, loading, error } = useAnalyticsDataWithAi({ pollMs: 15000 });
-  const { walletNodes, transactions } = data;
+  const [hopNodes, setHopNodes] = useState<WalletNode[]>([]);
+  const [hopEdges, setHopEdges] = useState<Transaction[]>([]);
+  const [expandingHop, setExpandingHop] = useState(false);
+  const [hopStatus, setHopStatus] = useState<string | null>(null);
+
+  const walletNodes = useMemo(() => {
+    const map = new Map<string, WalletNode>();
+    data.walletNodes.forEach((n) => map.set(n.id, n));
+    hopNodes.forEach((n) => {
+      if (!map.has(n.id)) map.set(n.id, n);
+    });
+    return Array.from(map.values());
+  }, [data.walletNodes, hopNodes]);
+
+  const transactions = useMemo(() => {
+    const map = new Map<string, Transaction>();
+    data.transactions.forEach((t) => map.set(t.id, t));
+    hopEdges.forEach((t) => {
+      if (!map.has(t.id)) map.set(t.id, t);
+    });
+    return Array.from(map.values());
+  }, [data.transactions, hopEdges]);
 
   const [viewportWidth, setViewportWidth] = useState<number>(() => {
     if (typeof window === "undefined") return 1440;
@@ -97,6 +120,16 @@ export function TransactionFlowPage() {
     placeNodes(high, 260, 40);
     placeNodes(others, 400, 60);
 
+    // Ensure any dynamically expanded hop nodes outside standard rings still get placed cleanly
+    const unplaced = walletNodes.filter((n) => !map.has(n.id));
+    unplaced.forEach((node, idx) => {
+      const angle = (idx / Math.max(1, unplaced.length)) * Math.PI * 2;
+      map.set(node.id, {
+        x: CENTER_X + Math.cos(angle) * 340,
+        y: CENTER_Y + Math.sin(angle) * 340,
+      });
+    });
+
     return map;
   }, [walletNodes]);
 
@@ -137,9 +170,81 @@ export function TransactionFlowPage() {
 
   const selectNode = (node: WalletNode) => {
     setSelectedNode(node);
+    setHopStatus(null);
     // Auto-focus on compact layouts so users don't lose the selected context.
     if (isMobile || zoom < 0.9) {
       focusNode(node, isMobile ? 1.55 : 1.35);
+    }
+  };
+
+  const expandSecondHop = async () => {
+    if (!selectedNode?.address || expandingHop) return;
+    setExpandingHop(true);
+    setHopStatus(null);
+    try {
+      const res = await analyzeWallet(selectedNode.address);
+      const suspiciousSet = new Set(res.suspicious_transactions.map((s) => s.hash));
+      const existingByAddr = new Map<string, string>();
+      walletNodes.forEach((n) => {
+        if (n.address) existingByAddr.set(n.address.toLowerCase(), n.id);
+      });
+
+      const newNodes: WalletNode[] = [];
+      const newEdges: Transaction[] = [];
+      const rootAddr = selectedNode.address.toLowerCase();
+      existingByAddr.set(rootAddr, selectedNode.id);
+
+      const seenCounterparties = new Set<string>();
+      for (const tx of res.transaction_flow.slice(0, 25)) {
+        const frm = tx.from.toLowerCase();
+        const to = tx.to.toLowerCase();
+        const peer = frm === rootAddr ? to : frm;
+        if (!peer || peer === rootAddr) continue;
+
+        if (!existingByAddr.has(peer) && seenCounterparties.size < 8) {
+          seenCounterparties.add(peer);
+          const peerId = `hop_${peer.slice(2, 10)}`;
+          existingByAddr.set(peer, peerId);
+          const isSus = suspiciousSet.has(tx.hash);
+          newNodes.push({
+            id: peerId,
+            address: peer,
+            label: `${peer.slice(0, 6)}...${peer.slice(-4)}`,
+            type: isSus ? "mixer" : "wallet",
+            risk: isSus ? Math.max(65, res.risk_score) : Math.min(45, res.risk_score),
+            balance: 0,
+            txCount: 1,
+            flagged: isSus,
+          });
+        }
+
+        const fromId = existingByAddr.get(frm);
+        const toId = existingByAddr.get(to);
+        if (fromId && toId) {
+          const isSus = suspiciousSet.has(tx.hash);
+          newEdges.push({
+            id: `hop_tx_${tx.hash}`,
+            hash: tx.hash,
+            from: fromId,
+            to: toId,
+            amount: tx.value_eth,
+            currency: "ETH",
+            usdValue: tx.value_eth * 3500,
+            timestamp: tx.timestamp,
+            riskScore: isSus ? Math.max(70, res.risk_score) : 20,
+            suspicious: isSus,
+            reason: isSus ? "Expanded 2nd-hop suspicious flow" : "Expanded 2nd-hop transfer",
+          });
+        }
+      }
+
+      setHopNodes((prev) => [...prev, ...newNodes]);
+      setHopEdges((prev) => [...prev, ...newEdges]);
+      setHopStatus(`Added ${newNodes.length} hop wallet(s) and ${newEdges.length} live edge(s).`);
+    } catch (err) {
+      setHopStatus(err instanceof Error ? err.message : "Unable to expand 2nd hop.");
+    } finally {
+      setExpandingHop(false);
     }
   };
 
@@ -754,6 +859,36 @@ export function TransactionFlowPage() {
                       }}
                     />
                   </div>
+                </div>
+
+                {/* Multi-hop expansion */}
+                <div style={{ marginBottom: 16 }}>
+                  <button
+                    onClick={() => void expandSecondHop()}
+                    disabled={expandingHop}
+                    style={{
+                      width: "100%",
+                      padding: "9px 12px",
+                      borderRadius: 8,
+                      border: "1px solid #00ff9d55",
+                      background: expandingHop ? "rgba(0,255,157,0.08)" : "rgba(0,255,157,0.14)",
+                      color: "#00ff9d",
+                      fontSize: 11,
+                      fontWeight: 700,
+                      cursor: expandingHop ? "not-allowed" : "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 6,
+                      letterSpacing: "0.04em",
+                    }}
+                  >
+                    <GitBranch size={13} />
+                    {expandingHop ? "EXPANDING 2ND HOP..." : "EXPAND 2ND HOP (LIVE)"}
+                  </button>
+                  {hopStatus && (
+                    <div style={{ color: "#89afcf", fontSize: 10, marginTop: 6 }}>{hopStatus}</div>
+                  )}
                 </div>
 
                 {selectedAi && (

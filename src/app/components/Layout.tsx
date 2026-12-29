@@ -15,6 +15,12 @@ import {
   X,
 } from "lucide-react";
 import { clearSession, getSession } from "../utils/walletSession";
+import {
+  inspectTransaction,
+  SUPPORTED_CHAINS,
+  type SupportedChain,
+  type TxInspectionResponse,
+} from "../api/walletAnalyzerApi";
 
 const navItems = [
   { path: "/app", label: "Dashboard", icon: LayoutDashboard, end: true },
@@ -31,6 +37,11 @@ export function Layout() {
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [searchVal, setSearchVal] = useState("");
+  const [activeChain, setActiveChain] = useState<SupportedChain>("ethereum");
+  const [txModalOpen, setTxModalOpen] = useState(false);
+  const [txLoading, setTxLoading] = useState(false);
+  const [txError, setTxError] = useState<string | null>(null);
+  const [txDetails, setTxDetails] = useState<TxInspectionResponse | null>(null);
   const [alertCount] = useState(3);
   const [sessionLoaded, setSessionLoaded] = useState(false);
   const [sessionName, setSessionName] = useState("Admin User");
@@ -62,6 +73,33 @@ export function Layout() {
     clearSession();
     navigate("/");
   };
+
+  const openTxInspector = async (txHash: string, chainOverride?: SupportedChain) => {
+    const chainToUse = chainOverride ?? activeChain;
+    setTxModalOpen(true);
+    setTxLoading(true);
+    setTxError(null);
+    setTxDetails(null);
+    try {
+      const data = await inspectTransaction(txHash, chainToUse);
+      setTxDetails(data);
+    } catch (err) {
+      setTxError(err instanceof Error ? err.message : "Unable to inspect transaction.");
+    } finally {
+      setTxLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<{ hash?: string; chain?: SupportedChain }>).detail;
+      if (detail?.hash && /^0x[0-9a-fA-F]{64}$/.test(detail.hash)) {
+        void openTxInspector(detail.hash, detail.chain);
+      }
+    };
+    window.addEventListener("blockbuster:inspect-tx", handler);
+    return () => window.removeEventListener("blockbuster:inspect-tx", handler);
+  }, [activeChain]);
 
   if (!sessionLoaded) return null;
 
@@ -276,42 +314,72 @@ export function Layout() {
             flexShrink: 0,
           }}
         >
-          {/* Search */}
-          <div style={{ flex: 1, maxWidth: 480, position: "relative" }}>
-            <Search
-              size={14}
-              style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)", color: "#5b7fa6" }}
-            />
-            <input
-              value={searchVal}
-              onChange={(e) => setSearchVal(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && searchVal.trim()) {
-                  navigate(`/app/wallet?address=${encodeURIComponent(searchVal.trim())}`);
-                }
-              }}
-              placeholder="Search wallet address (0x...)"
+          {/* Search & Chain Selector */}
+          <div style={{ flex: 1, maxWidth: 620, display: "flex", gap: 8, alignItems: "center" }}>
+            <select
+              value={activeChain}
+              onChange={(e) => setActiveChain(e.target.value as SupportedChain)}
+              aria-label="Select blockchain network"
               style={{
-                width: "100%",
                 background: "#0a1628",
                 border: "1px solid #1a3050",
                 borderRadius: 8,
-                padding: "8px 12px 8px 36px",
-                color: "#e2f0ff",
-                fontSize: 13,
-                fontFamily: "'JetBrains Mono', monospace",
+                padding: "8px 10px",
+                color: "#00ff9d",
+                fontSize: 12,
+                fontWeight: 600,
+                fontFamily: "'Space Grotesk', sans-serif",
                 outline: "none",
-                boxSizing: "border-box",
+                cursor: "pointer",
               }}
-              onFocus={(e) => {
-                e.target.style.borderColor = "#00ff9d44";
-                e.target.style.boxShadow = "0 0 0 2px rgba(0,255,157,0.06)";
-              }}
-              onBlur={(e) => {
-                e.target.style.borderColor = "#1a3050";
-                e.target.style.boxShadow = "none";
-              }}
-            />
+            >
+              {SUPPORTED_CHAINS.map((c) => (
+                <option key={c.id} value={c.id} style={{ background: "#060d1c", color: "#e2f0ff" }}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+            <div style={{ flex: 1, position: "relative" }}>
+              <Search
+                size={14}
+                style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)", color: "#5b7fa6" }}
+              />
+              <input
+                value={searchVal}
+                onChange={(e) => setSearchVal(e.target.value)}
+                onKeyDown={(e) => {
+                  const trimmed = searchVal.trim();
+                  if (e.key === "Enter" && trimmed) {
+                    if (/^0x[0-9a-fA-F]{64}$/.test(trimmed)) {
+                      void openTxInspector(trimmed, activeChain);
+                    } else {
+                      navigate(`/app/wallet?address=${encodeURIComponent(trimmed)}&chain=${encodeURIComponent(activeChain)}`);
+                    }
+                  }
+                }}
+                placeholder="Search wallet address (0x...40) or tx hash (0x...64)"
+                style={{
+                  width: "100%",
+                  background: "#0a1628",
+                  border: "1px solid #1a3050",
+                  borderRadius: 8,
+                  padding: "8px 12px 8px 36px",
+                  color: "#e2f0ff",
+                  fontSize: 13,
+                  fontFamily: "'JetBrains Mono', monospace",
+                  outline: "none",
+                  boxSizing: "border-box",
+                }}
+                onFocus={(e) => {
+                  e.target.style.borderColor = "#00ff9d44";
+                  e.target.style.boxShadow = "0 0 0 2px rgba(0,255,157,0.06)";
+                }}
+                onBlur={(e) => {
+                  e.target.style.borderColor = "#1a3050";
+                  e.target.style.boxShadow = "none";
+                }}
+              />
+            </div>
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginLeft: "auto" }}>
@@ -386,6 +454,147 @@ export function Layout() {
           <Outlet />
         </main>
       </div>
+
+      {/* Live Transaction Hash Inspector Modal */}
+      {txModalOpen && (
+        <div
+          onClick={() => setTxModalOpen(false)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(3, 7, 16, 0.78)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 100,
+            padding: 20,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: "100%",
+              maxWidth: 560,
+              background: "linear-gradient(135deg, #090f1e 0%, #0a1628 100%)",
+              border: "1px solid #1e3a5f",
+              borderRadius: 12,
+              padding: 22,
+              boxShadow: "0 20px 50px rgba(0,0,0,0.6)",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+              <div>
+                <div style={{ color: "#00ff9d", fontSize: 11, fontWeight: 700, letterSpacing: "0.08em" }}>
+                  LIVE ON-CHAIN TRANSACTION INSPECTOR
+                </div>
+                <div style={{ color: "#e2f0ff", fontSize: 15, fontWeight: 700, marginTop: 2 }}>
+                  Transaction Details
+                </div>
+              </div>
+              <button
+                onClick={() => setTxModalOpen(false)}
+                style={{ background: "none", border: "none", color: "#7a9cc0", cursor: "pointer", padding: 4 }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {txLoading && (
+              <div style={{ color: "#7eb5ff", fontSize: 13, padding: "20px 0" }}>
+                Fetching live transaction from Blockscout...
+              </div>
+            )}
+            {txError && (
+              <div style={{ color: "#ff6b7a", fontSize: 13, padding: "12px 0" }}>{txError}</div>
+            )}
+            {txDetails && (
+              <div style={{ display: "grid", gap: 10, fontSize: 12 }}>
+                <div style={{ background: "#050912", border: "1px solid #0f1e35", borderRadius: 8, padding: 10 }}>
+                  <div style={{ color: "#5b7fa6", fontSize: 10, marginBottom: 4 }}>TX HASH</div>
+                  <div style={{ color: "#e2f0ff", fontFamily: "'JetBrains Mono', monospace", wordBreak: "break-all" }}>
+                    {txDetails.hash}
+                  </div>
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                  <div style={{ background: "#050912", border: "1px solid #0f1e35", borderRadius: 8, padding: 10 }}>
+                    <div style={{ color: "#5b7fa6", fontSize: 10, marginBottom: 4 }}>NETWORK &amp; STATUS</div>
+                    <div style={{ color: "#00ff9d", fontWeight: 700 }}>
+                      {txDetails.chain_label ?? "Ethereum"} · {txDetails.status ?? "ok"}
+                    </div>
+                  </div>
+                  <div style={{ background: "#050912", border: "1px solid #0f1e35", borderRadius: 8, padding: 10 }}>
+                    <div style={{ color: "#5b7fa6", fontSize: 10, marginBottom: 4 }}>VALUE</div>
+                    <div style={{ color: "#e2f0ff", fontWeight: 700 }}>
+                      {txDetails.value_eth} {txDetails.native_symbol ?? "ETH"}
+                    </div>
+                  </div>
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                  <div style={{ background: "#050912", border: "1px solid #0f1e35", borderRadius: 8, padding: 10 }}>
+                    <div style={{ color: "#5b7fa6", fontSize: 10, marginBottom: 4 }}>FROM (CLICK TO ANALYZE)</div>
+                    <button
+                      onClick={() => {
+                        setTxModalOpen(false);
+                        navigate(`/app/wallet?address=${encodeURIComponent(txDetails.from)}&chain=${encodeURIComponent(txDetails.chain ?? activeChain)}`);
+                      }}
+                      style={{
+                        background: "none",
+                        border: "none",
+                        padding: 0,
+                        color: "#00aaff",
+                        fontFamily: "'JetBrains Mono', monospace",
+                        fontSize: 11,
+                        cursor: "pointer",
+                        textAlign: "left",
+                        wordBreak: "break-all",
+                      }}
+                    >
+                      {txDetails.from || "—"}
+                    </button>
+                  </div>
+                  <div style={{ background: "#050912", border: "1px solid #0f1e35", borderRadius: 8, padding: 10 }}>
+                    <div style={{ color: "#5b7fa6", fontSize: 10, marginBottom: 4 }}>TO (CLICK TO ANALYZE)</div>
+                    <button
+                      onClick={() => {
+                        if (!txDetails.to) return;
+                        setTxModalOpen(false);
+                        navigate(`/app/wallet?address=${encodeURIComponent(txDetails.to)}&chain=${encodeURIComponent(txDetails.chain ?? activeChain)}`);
+                      }}
+                      style={{
+                        background: "none",
+                        border: "none",
+                        padding: 0,
+                        color: "#00aaff",
+                        fontFamily: "'JetBrains Mono', monospace",
+                        fontSize: 11,
+                        cursor: txDetails.to ? "pointer" : "default",
+                        textAlign: "left",
+                        wordBreak: "break-all",
+                      }}
+                    >
+                      {txDetails.to || "Contract Creation"}
+                    </button>
+                  </div>
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
+                  <div style={{ background: "#050912", border: "1px solid #0f1e35", borderRadius: 8, padding: 10 }}>
+                    <div style={{ color: "#5b7fa6", fontSize: 10 }}>BLOCK</div>
+                    <div style={{ color: "#e2f0ff" }}>{txDetails.block_number ?? "—"}</div>
+                  </div>
+                  <div style={{ background: "#050912", border: "1px solid #0f1e35", borderRadius: 8, padding: 10 }}>
+                    <div style={{ color: "#5b7fa6", fontSize: 10 }}>METHOD</div>
+                    <div style={{ color: "#e2f0ff" }}>{txDetails.method || "transfer"}</div>
+                  </div>
+                  <div style={{ background: "#050912", border: "1px solid #0f1e35", borderRadius: 8, padding: 10 }}>
+                    <div style={{ color: "#5b7fa6", fontSize: 10 }}>GAS USED</div>
+                    <div style={{ color: "#e2f0ff" }}>{txDetails.gas_used}</div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       <style>{`
         @keyframes pulse {

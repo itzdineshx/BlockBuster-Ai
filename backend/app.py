@@ -71,6 +71,23 @@ ETHERSCAN_API_KEY = (os.environ.get("ETHERSCAN_API_KEY") or "").strip()
 ETHERSCAN_BASE_URL = (os.environ.get("ETHERSCAN_BASE_URL") or "https://api.etherscan.io/v2/api").strip()
 ETHERSCAN_CHAIN_ID = (os.environ.get("ETHERSCAN_CHAIN_ID") or "1").strip()
 
+CHAIN_CONFIG: dict[str, dict[str, str]] = {
+    "ethereum": {"label": "Ethereum", "symbol": "ETH", "blockscout": BLOCKSCOUT_BASE_URL, "etherscan_chain_id": ETHERSCAN_CHAIN_ID},
+    "polygon": {"label": "Polygon", "symbol": "POL", "blockscout": "https://polygon.blockscout.com/api/v2", "etherscan_chain_id": "137"},
+    "arbitrum": {"label": "Arbitrum", "symbol": "ETH", "blockscout": "https://arbitrum.blockscout.com/api/v2", "etherscan_chain_id": "42161"},
+    "base": {"label": "Base", "symbol": "ETH", "blockscout": "https://base.blockscout.com/api/v2", "etherscan_chain_id": "8453"},
+    "optimism": {"label": "Optimism", "symbol": "ETH", "blockscout": "https://optimism.blockscout.com/api/v2", "etherscan_chain_id": "10"},
+}
+
+
+def _resolve_chain(raw_chain: str | None) -> tuple[str, dict[str, str]]:
+    key = (raw_chain or "ethereum").strip().lower()
+    if key in {"eth", "mainnet"}:
+        key = "ethereum"
+    if key not in CHAIN_CONFIG:
+        raise ValueError(f"Unsupported chain '{raw_chain}'. Supported: {', '.join(CHAIN_CONFIG.keys())}")
+    return key, CHAIN_CONFIG[key]
+
 # Basic Ethereum address and tx hash patterns
 _ETH_ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
 _TX_HASH_RE = re.compile(r"^0x[0-9a-fA-F]{64}$")
@@ -571,10 +588,15 @@ def analyze_wallet():
     if not _ETH_ADDRESS_RE.match(wallet_address):
         return jsonify({"error": "Invalid Ethereum wallet address format"}), 400
 
+    try:
+        chain_key, chain_info = _resolve_chain(body.get("chain"))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
     started_at = time.perf_counter()
 
     # Fetch transactions from Blockscout (with Etherscan fallback if configured).
-    raw_transactions, provider, fetch_error = _fetch_transactions(wallet_address)
+    raw_transactions, provider, fetch_error = _fetch_transactions(wallet_address, chain=chain_key)
     if fetch_error:
         return jsonify({"error": fetch_error}), 502
 
@@ -766,6 +788,9 @@ def analyze_wallet():
 
     return jsonify({
         "wallet_address": wallet_address,
+        "chain": chain_key,
+        "chain_label": chain_info["label"],
+        "native_symbol": chain_info["symbol"],
         "total_transactions": analysis["total_transactions"],
         "scraped_transaction_count": len(raw_transactions),
         "data_provider": provider,
@@ -1028,38 +1053,105 @@ def save_review_decision():
     return jsonify({"message": "Review decision saved", "item": record}), 200
 
 
+@app.route("/api/chains", methods=["GET"])
+def list_chains():
+    """GET /api/chains — List supported EVM networks for real-time analysis."""
+    return jsonify({
+        "chains": [
+            {"id": key, "label": cfg["label"], "symbol": cfg["symbol"]}
+            for key, cfg in CHAIN_CONFIG.items()
+        ]
+    }), 200
+
+
 @app.route("/api/tx/<tx_hash>", methods=["GET"])
 def inspect_transaction(tx_hash: str):
-    """GET /api/tx/<tx_hash> — Real-time single transaction lookup via Blockscout."""
+    """GET /api/tx/<tx_hash>?chain=ethereum — Real-time single transaction lookup via Blockscout."""
     cleaned = tx_hash.strip()
     if not _TX_HASH_RE.match(cleaned):
         return jsonify({"error": "Invalid Ethereum transaction hash format"}), 400
 
-    endpoint = f"{BLOCKSCOUT_BASE_URL}/transactions/{cleaned}"
     try:
-        resp = requests.get(endpoint, timeout=12)
+        chain_key, chain_info = _resolve_chain(request.args.get("chain"))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    endpoint = f"{chain_info['blockscout']}/transactions/{cleaned}"
+    try:
+        resp = requests.get(
+            endpoint,
+            headers={"Accept": "application/json", "User-Agent": "BlockBuster-Forensics/2.1"},
+            timeout=10,
+        )
         if resp.status_code == 404:
-            return jsonify({"error": "Transaction not found on Blockscout"}), 404
-        resp.raise_for_status()
-        item = resp.json()
-        normalized = _normalize_blockscout_tx(item)
-        val_eth = float(normalized.get("value") or 0) * 1e-18
-        return jsonify({
-            "hash": normalized["hash"],
-            "from": normalized["from"],
-            "to": normalized["to"],
-            "value_eth": round(val_eth, 8),
-            "timestamp": item.get("timestamp"),
-            "status": item.get("status"),
-            "block_number": item.get("block_number") or item.get("block"),
-            "gas_used": normalized["gas"],
-            "gas_price": normalized["gasPrice"],
-            "fee": item.get("fee"),
-            "method": item.get("method"),
-            "provider": "blockscout",
-        }), 200
-    except requests.exceptions.RequestException as exc:
-        return jsonify({"error": f"Transaction lookup failed: {exc}"}), 502
+            return jsonify({"error": f"Transaction not found on {chain_info['label']} Blockscout"}), 404
+        if resp.status_code < 400:
+            item = resp.json()
+            normalized = _normalize_blockscout_tx(item)
+            val_eth = float(normalized.get("value") or 0) * 1e-18
+            return jsonify({
+                "hash": normalized["hash"],
+                "chain": chain_key,
+                "chain_label": chain_info["label"],
+                "native_symbol": chain_info["symbol"],
+                "from": normalized["from"],
+                "to": normalized["to"],
+                "value_eth": round(val_eth, 8),
+                "timestamp": item.get("timestamp"),
+                "status": item.get("status"),
+                "block_number": item.get("block_number") or item.get("block"),
+                "gas_used": normalized["gas"],
+                "gas_price": normalized["gasPrice"],
+                "fee": item.get("fee"),
+                "method": item.get("method"),
+                "provider": "blockscout",
+            }), 200
+    except requests.exceptions.RequestException:
+        pass
+
+    # Fallback to Etherscan V2 proxy eth_getTransactionByHash when Blockscout blocks/fails
+    if ETHERSCAN_API_KEY:
+        try:
+            es_resp = requests.get(
+                ETHERSCAN_BASE_URL,
+                params={
+                    "chainid": chain_info["etherscan_chain_id"],
+                    "module": "proxy",
+                    "action": "eth_getTransactionByHash",
+                    "txhash": cleaned,
+                    "apikey": ETHERSCAN_API_KEY,
+                },
+                timeout=10,
+            )
+            es_resp.raise_for_status()
+            tx_obj = (es_resp.json() or {}).get("result")
+            if isinstance(tx_obj, dict) and tx_obj.get("hash"):
+                val_wei = int(tx_obj.get("value") or "0x0", 16)
+                gas_val = int(tx_obj.get("gas") or "0x0", 16)
+                gas_price = int(tx_obj.get("gasPrice") or "0x0", 16)
+                block_num = int(tx_obj.get("blockNumber") or "0x0", 16) if tx_obj.get("blockNumber") else None
+                return jsonify({
+                    "hash": str(tx_obj.get("hash")),
+                    "chain": chain_key,
+                    "chain_label": chain_info["label"],
+                    "native_symbol": chain_info["symbol"],
+                    "from": str(tx_obj.get("from") or "").lower(),
+                    "to": str(tx_obj.get("to") or "").lower(),
+                    "value_eth": round(val_wei * 1e-18, 8),
+                    "timestamp": None,
+                    "status": "ok" if block_num else "pending",
+                    "block_number": block_num,
+                    "gas_used": str(gas_val),
+                    "gas_price": str(gas_price),
+                    "fee": None,
+                    "method": str(tx_obj.get("input") or "")[:10] if str(tx_obj.get("input") or "") not in {"", "0x"} else "transfer",
+                    "provider": "etherscan",
+                }), 200
+            return jsonify({"error": f"Transaction not found on {chain_info['label']}"}), 404
+        except requests.exceptions.RequestException as exc:
+            return jsonify({"error": f"Transaction lookup failed: {exc}"}), 502
+
+    return jsonify({"error": f"Blockscout lookup failed and Etherscan fallback is not configured"}), 502
 
 
 # ---------------------------------------------------------------------------
@@ -1112,8 +1204,8 @@ def _normalize_blockscout_tx(item: dict) -> dict:
     }
 
 
-def _fetch_transactions_blockscout(address: str, max_tx: int | None = None, time_budget_sec: float = 10.0) -> tuple[list[dict], str | None]:
-    endpoint = f"{BLOCKSCOUT_BASE_URL}/addresses/{address}/transactions"
+def _fetch_transactions_blockscout(address: str, max_tx: int | None = None, time_budget_sec: float = 10.0, base_url: str | None = None) -> tuple[list[dict], str | None]:
+    endpoint = f"{(base_url or BLOCKSCOUT_BASE_URL).rstrip('/')}/addresses/{address}/transactions"
     realtime_cap = max(50, min(BLOCKSCOUT_MAX_TX, int((os.environ.get("REALTIME_MAX_TX") or "300").strip())))
     target_max = min(BLOCKSCOUT_MAX_TX, max_tx) if max_tx is not None else realtime_cap
     out: list[dict] = []
@@ -1176,12 +1268,12 @@ def _fetch_transactions_blockscout(address: str, max_tx: int | None = None, time
     return deduped, None
 
 
-def _fetch_transactions_etherscan(address: str) -> tuple[list[dict], str | None]:
+def _fetch_transactions_etherscan(address: str, chain_id: str | None = None) -> tuple[list[dict], str | None]:
     if not ETHERSCAN_API_KEY:
         return [], "Etherscan fallback not configured"
 
     params = {
-        "chainid": ETHERSCAN_CHAIN_ID,
+        "chainid": chain_id or ETHERSCAN_CHAIN_ID,
         "module": "account",
         "action": "txlist",
         "address": address,
@@ -1222,13 +1314,14 @@ def _fetch_transactions_etherscan(address: str) -> tuple[list[dict], str | None]
     return transactions, None
 
 
-def _fetch_transactions(address: str) -> tuple[list[dict], str, str | None]:
+def _fetch_transactions(address: str, chain: str = "ethereum") -> tuple[list[dict], str, str | None]:
     """Fetch transactions with Blockscout first and fallback to Etherscan if available."""
-    txs, err = _fetch_transactions_blockscout(address)
+    _, chain_info = _resolve_chain(chain)
+    txs, err = _fetch_transactions_blockscout(address, base_url=chain_info["blockscout"])
     if not err:
         return txs, "blockscout", None
 
-    fallback_txs, fallback_err = _fetch_transactions_etherscan(address)
+    fallback_txs, fallback_err = _fetch_transactions_etherscan(address, chain_id=chain_info["etherscan_chain_id"])
     if not fallback_err:
         return fallback_txs, "etherscan", None
 

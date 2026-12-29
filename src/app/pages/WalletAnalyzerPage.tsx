@@ -19,7 +19,7 @@ import {
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, BarChart, Bar, CartesianGrid, LineChart, Line, Legend } from "recharts";
 import jsPDF from "jspdf";
 import emailjs from "@emailjs/browser";
-import { addToWatchlist, analyzeWallet, predictAllAiFeatures, type WalletAnalysisResponse, type FlowTransaction, type MlAllFeaturesResponse } from "../api/walletAnalyzerApi";
+import { addToWatchlist, analyzeWallet, predictAllAiFeatures, SUPPORTED_CHAINS, type SupportedChain, type WalletAnalysisResponse, type FlowTransaction, type MlAllFeaturesResponse } from "../api/walletAnalyzerApi";
 import { getRiskColor, getRiskLabel, formatAddress, timeAgo } from "../data/mockData";
 import { getSession, setWalletSession } from "../utils/walletSession";
 
@@ -793,6 +793,7 @@ const CompactTooltip = ({ active, payload, label }: { active?: boolean; payload?
 
 export function WalletAnalyzerPage() {
   const [query, setQuery] = useState("");
+  const [selectedChain, setSelectedChain] = useState<SupportedChain>("ethereum");
   const [connectedWallet, setConnectedWallet] = useState<string | null>(null);
   const [walletConnectStatus, setWalletConnectStatus] = useState<string | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
@@ -1079,7 +1080,7 @@ export function WalletAnalyzerPage() {
     }
 
     try {
-      const response = await analyzeWallet(targetWallet);
+      const response = await analyzeWallet(targetWallet, selectedChain);
       setAnalysis((prev) => {
         if (prev && prev.wallet_address.toLowerCase() === response.wallet_address.toLowerCase()) {
           const delta = Math.max(0, response.total_transactions - prev.total_transactions);
@@ -1126,13 +1127,17 @@ export function WalletAnalyzerPage() {
 
   const [searchParams] = useSearchParams();
   const urlAddress = searchParams.get("address")?.trim() ?? "";
+  const urlChain = (searchParams.get("chain")?.trim().toLowerCase() ?? "") as SupportedChain;
 
   useEffect(() => {
+    if (urlChain && SUPPORTED_CHAINS.some((c) => c.id === urlChain)) {
+      setSelectedChain(urlChain);
+    }
     if (!urlAddress) return;
     if (analysis?.wallet_address?.toLowerCase() === urlAddress.toLowerCase()) return;
     setQuery(urlAddress);
     void runAnalysis(urlAddress);
-  }, [urlAddress]);
+  }, [urlAddress, urlChain]);
 
   useEffect(() => {
     if (!connectedWallet || analyzing) return;
@@ -2131,6 +2136,29 @@ export function WalletAnalyzerPage() {
               }}
             />
           </div>
+          <select
+            value={selectedChain}
+            onChange={(e) => setSelectedChain(e.target.value as SupportedChain)}
+            aria-label="Select blockchain network"
+            style={{
+              background: "#050912",
+              border: "1px solid #1a3050",
+              borderRadius: 8,
+              padding: "12px 12px",
+              color: "#00ff9d",
+              fontSize: 12,
+              fontWeight: 700,
+              fontFamily: "'Space Grotesk', sans-serif",
+              outline: "none",
+              cursor: "pointer",
+            }}
+          >
+            {SUPPORTED_CHAINS.map((c) => (
+              <option key={c.id} value={c.id} style={{ background: "#060d1c", color: "#e2f0ff" }}>
+                {c.label}
+              </option>
+            ))}
+          </select>
           <button
             onClick={() => {
               void executeAnalysis();

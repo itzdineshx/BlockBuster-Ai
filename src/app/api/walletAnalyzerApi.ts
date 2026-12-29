@@ -44,8 +44,39 @@ export interface RiskBreakdown {
   threat_intel_boost: number;
 }
 
+export type SupportedChain = "ethereum" | "polygon" | "arbitrum" | "base" | "optimism";
+
+export const SUPPORTED_CHAINS: Array<{ id: SupportedChain; label: string; symbol: string }> = [
+  { id: "ethereum", label: "Ethereum", symbol: "ETH" },
+  { id: "polygon", label: "Polygon", symbol: "POL" },
+  { id: "arbitrum", label: "Arbitrum", symbol: "ETH" },
+  { id: "base", label: "Base", symbol: "ETH" },
+  { id: "optimism", label: "Optimism", symbol: "ETH" },
+];
+
+export interface TxInspectionResponse {
+  hash: string;
+  chain?: string;
+  chain_label?: string;
+  native_symbol?: string;
+  from: string;
+  to: string;
+  value_eth: number;
+  timestamp: string | null;
+  status: string | null;
+  block_number: number | string | null;
+  gas_used: string;
+  gas_price: string;
+  fee?: unknown;
+  method?: string | null;
+  provider: string;
+}
+
 export interface WalletAnalysisResponse {
   wallet_address: string;
+  chain?: string;
+  chain_label?: string;
+  native_symbol?: string;
   total_transactions: number;
   scraped_transaction_count?: number;
   data_provider?: string;
@@ -227,13 +258,16 @@ function buildErrorMessage(status: number, payload: unknown): string {
   return "Unable to analyze this wallet right now.";
 }
 
-export async function analyzeWallet(walletAddress: string): Promise<WalletAnalysisResponse> {
+export async function analyzeWallet(
+  walletAddress: string,
+  chain: SupportedChain = "ethereum"
+): Promise<WalletAnalysisResponse> {
   const response = await fetch(`${getApiBaseUrl()}/analyze_wallet`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ wallet_address: walletAddress }),
+    body: JSON.stringify({ wallet_address: walletAddress, chain }),
   });
 
   const payload = (await response.json().catch(() => null)) as unknown;
@@ -347,6 +381,20 @@ export async function addToWatchlist(walletAddress: string, label?: string): Pro
   if (!response.ok) {
     throw new Error(buildErrorMessage(response.status, payload));
   }
+}
+
+export async function inspectTransaction(
+  txHash: string,
+  chain: SupportedChain = "ethereum"
+): Promise<TxInspectionResponse> {
+  const response = await fetch(
+    `${getApiBaseUrl()}/api/tx/${encodeURIComponent(txHash)}?chain=${encodeURIComponent(chain)}`
+  );
+  const payload = (await response.json().catch(() => null)) as unknown;
+  if (!response.ok) {
+    throw new Error(buildErrorMessage(response.status, payload));
+  }
+  return payload as TxInspectionResponse;
 }
 
 export async function saveReviewDecision(
