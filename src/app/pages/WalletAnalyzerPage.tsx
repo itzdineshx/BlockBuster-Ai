@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState, useEffect } from "react";
+import { useSearchParams } from "react-router";
 import {
   Search,
   AlertTriangle,
@@ -1122,6 +1123,16 @@ export function WalletAnalyzerPage() {
   const executeAnalysis = async () => {
     await runAnalysis(query.trim());
   };
+
+  const [searchParams] = useSearchParams();
+  const urlAddress = searchParams.get("address")?.trim() ?? "";
+
+  useEffect(() => {
+    if (!urlAddress) return;
+    if (analysis?.wallet_address?.toLowerCase() === urlAddress.toLowerCase()) return;
+    setQuery(urlAddress);
+    void runAnalysis(urlAddress);
+  }, [urlAddress]);
 
   useEffect(() => {
     if (!connectedWallet || analyzing) return;

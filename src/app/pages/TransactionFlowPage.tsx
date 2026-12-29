@@ -29,7 +29,7 @@ const TYPE_ICON: Record<string, string> = {
 };
 
 export function TransactionFlowPage() {
-  const { data } = useAnalyticsDataWithAi({ pollMs: 15000 });
+  const { data, loading, error } = useAnalyticsDataWithAi({ pollMs: 15000 });
   const { walletNodes, transactions } = data;
 
   const [viewportWidth, setViewportWidth] = useState<number>(() => {
@@ -428,7 +428,7 @@ export function TransactionFlowPage() {
         </div>
       </div>
 
-      <div style={{ display: "flex", flexDirection: isMobile ? "column" : "row", gap: 16, flex: 1, minHeight: isMobile ? undefined : 600 }}>
+      <div style={{ display: "flex", flexDirection: isMobile ? "column" : "row", gap: 16, flex: 1, minHeight: isMobile ? undefined : graphMinHeight }}>
         {/* Interactive SVG graph area */}
         <div
           style={{
@@ -438,9 +438,48 @@ export function TransactionFlowPage() {
             border: "1px solid #1a3050",
             borderRadius: 12,
             overflow: "hidden",
+            height: graphMinHeight,
             minHeight: graphMinHeight,
           }}
         >
+          {loading && walletNodes.length === 0 && (
+            <div
+              style={{
+                position: "absolute",
+                inset: 0,
+                zIndex: 20,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                background: "rgba(5,9,18,0.65)",
+                color: "#00ff9d",
+                fontSize: 13,
+                fontWeight: 600,
+                letterSpacing: "0.05em",
+              }}
+            >
+              Loading real-time transaction network...
+            </div>
+          )}
+          {error && walletNodes.length === 0 && (
+            <div
+              style={{
+                position: "absolute",
+                inset: 0,
+                zIndex: 20,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                background: "rgba(5,9,18,0.8)",
+                color: "#ff6b7a",
+                fontSize: 13,
+                padding: 20,
+                textAlign: "center",
+              }}
+            >
+              {error}
+            </div>
+          )}
           {/* Legend */}
           <div
             style={{
@@ -537,7 +576,8 @@ export function TransactionFlowPage() {
           {/* SVG Canvas */}
           <svg
             viewBox={`0 0 ${VIEW_WIDTH} ${VIEW_HEIGHT}`}
-            style={{ width: "100%", height: "100%", display: "block", cursor: isPanning ? "grabbing" : "grab", touchAction: "none" }}
+            preserveAspectRatio="xMidYMid meet"
+            style={{ width: "100%", height: graphMinHeight, display: "block", cursor: isPanning ? "grabbing" : "grab", touchAction: "none" }}
             onWheel={(event) => {
               event.preventDefault();
               const delta = event.deltaY < 0 ? 0.2 : -0.2;

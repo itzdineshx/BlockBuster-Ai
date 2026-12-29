@@ -285,6 +285,11 @@ export function Layout() {
             <input
               value={searchVal}
               onChange={(e) => setSearchVal(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && searchVal.trim()) {
+                  navigate(`/app/wallet?address=${encodeURIComponent(searchVal.trim())}`);
+                }
+              }}
               placeholder="Search wallet address (0x...)"
               style={{
                 width: "100%",
@@ -327,6 +332,8 @@ export function Layout() {
 
             {/* Notifications */}
             <button
+              onClick={() => navigate("/app/alerts")}
+              title="Open Alert Monitor"
               style={{
                 position: "relative",
                 background: "#0a1628",
